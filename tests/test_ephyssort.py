@@ -521,12 +521,14 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch, sorted_recording):
 	want, _ = Matched(out, source, 0, int(3 * RATE), False, 7)
 	idle = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
 	# CAMPY_NUMBA=0: not loaded at all
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(es, "_FAST", dict(idle))
 	monkeypatch.setenv("CAMPY_NUMBA", "0")
 	got, _ = Matched(out, source, 0, int(3 * RATE), True, 7)
 	assert es.FastStatus()["state"] == "off" and es.Fast(wait=True) is None
 	assert np.array_equal(got.sample, want.sample) and np.array_equal(got.unit, want.unit)
 	# No numba: said so, and numpy
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(es, "_FAST", dict(idle))
 	monkeypatch.delenv("CAMPY_NUMBA")
 	monkeypatch.setitem(sys.modules, "numba", None)
