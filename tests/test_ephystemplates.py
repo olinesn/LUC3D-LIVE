@@ -6,7 +6,7 @@ by a stand-in Kilosort (in a process of its own, as Kilosort's environment
 is) that gives the units' true spikes, then trained.
 """
 
-import csv, json, os, sys, textwrap
+import csv, json, os, shutil, sys, textwrap
 
 import numpy as np
 import pytest
@@ -58,6 +58,14 @@ def test_a_session_s_bouts_in_spikeglx_s_order(session):
 	assert [b.samples for b in bouts] == [cuts[i + 1] - cuts[i] for i in range(4)] and bouts[0].probe == "imec1000"
 	assert said == []
 	assert [b.t for b in et.Bouts(os.path.join(rec, "spikeglx"))] == [0, 1, 2, 10]
+
+
+def test_a_session_in_a_folder_with_square_brackets_has_its_bouts(session, tmp_path):
+	# "M12 [ChR2]": the brackets are part of the folder's name, not a pattern that matches none of its files
+	rec = session[0]
+	lab = str(tmp_path / "M12 [ChR2]")
+	shutil.copytree(rec, lab)
+	assert [b.t for b in et.Bouts(lab, say=lambda s: None)] == [0, 1, 2, 10]
 
 
 def test_the_bouts_joined_one_after_the_other(session, tmp_path):
