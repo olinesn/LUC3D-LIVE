@@ -512,6 +512,8 @@ def test_numba_loop_gives_numpys_spikes_to_the_last_bit(sorted_recording):
 
 def test_numba_off_or_missing_leaves_numpy(monkeypatch, sorted_recording):
 	import sys
+	from conftest import NumbaLoadersDone
+	NumbaLoadersDone() # none still compiling when numba is hidden below
 	tmp, bin_path, phy, times, clusters = sorted_recording
 	out = str(tmp / "templates_numba_off.npz")
 	assert el.Main(["train", "--replay", bin_path, "--phy", phy, "--out", out, "--span", ":5", "--no-learn"]) == 0
