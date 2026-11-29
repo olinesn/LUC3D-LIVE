@@ -319,6 +319,39 @@ def Kernel(a, b, sigma=DRIFT_SIGMA_UM):
 
 # ---------------------------------------------------------------- numba (optional)
 
+def DriftStep(num, den, use, moved):
+	"""The templates' new place up the probe (um), from each unit's part of the fit (TemplateMatcher.Terms; units in
+	the templates file's order, those of a multi-shank probe's parts put together): None with fewer than DRIFT_UNITS
+	units that count. At most DRIFT_MAX_UM either way, and rounded to 0.01 um: the samples as scored may differ in
+	their last bits with how they came in pieces (a matrix product's rounding, on some machines), or with a probe's
+	parts matched apart, and so the sums measured from; rounded, the templates move the same way. (um or None, the
+	units it took)."""
+	n = int(np.count_nonzero(use))
+	if n < DRIFT_UNITS:
+		return None, n
+	d = den[use].sum()
+	if not d > 0:
+		return None, n
+	return round(float(np.clip(moved + float(num[use].sum() / d), -DRIFT_MAX_UM, DRIFT_MAX_UM)), 2), n
+
+
+def FeedFollowing(m, first, x, last):
+	"""A matcher's Feed while it follows the drift (TemplateMatcher, ShankMatcher: their Step and MoveNow): at each
+	sample where the drift is measured (every DRIFT_EVERY_S, counted from the stream's 0), the template spikes are
+	judged up to DRIFT_LAG before it, the templates moved, and the rest judged with them."""
+	if m.move_at is None:
+		m.move_at = (first // m.every + 1) * m.every
+	found = []
+	while first + len(x) > m.move_at:
+		cut = m.move_at - first
+		found.append(m.Step(first, x[:cut], upto=m.move_at - DRIFT_LAG, force=True))
+		m.MoveNow(m.move_at)
+		first, x = m.move_at, x[cut:]
+		m.move_at += m.every
+	found.append(m.Step(first, x, last, upto=None if last else m.move_at - DRIFT_LAG))
+	return Cat(found)
+
+
 _FAST = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
 _FAST_LOCK = threading.Lock()
 
@@ -413,6 +446,13 @@ def Take(s, which):
 		s.neighbors[which], s.frame[which])
 
 
+def SharedShapes(Tn, components=COMPONENTS):
+	"""The templates' shared shapes in time: the first components of the SVD of every template's every site
+	(Tn: [units, 61, sites], in noise units), [61, components]."""
+	_, _, vt = np.linalg.svd(Tn.transpose(0, 2, 1).reshape(-1, Tn.shape[1]), full_matrices=False)
+	return vt[:components].T
+
+
 class TemplateMatcher:
 	"""
 	Spikes found by the templates themselves, as Kilosort finds them: a small
@@ -450,12 +490,13 @@ class TemplateMatcher:
 	give the same spikes however they come in pieces.
 	"""
 
-	def __init__(self, sorter, z=None, components=COMPONENTS, threads=1, fast=True, prior=None):
+	def __init__(self, sorter, z=None, components=COMPONENTS, threads=1, fast=True, prior=None, shapes=None):
 		"""z: every unit's threshold; None: each unit's learned in training (sorter.match_z), else Z_THRESHOLD.
 		threads: the scores are worked out in this many threads, each for its share of the units (the same scores).
 		fast: judge with numba's compiled loop once it is loaded (campy/ephyssort_numba.py; the same spikes).
 		prior: the weight of each unit's rate in training when units near each other compete for a spike (PRIOR if
-		None; 0: the best fit alone)."""
+		None; 0: the best fit alone). shapes: the shared shapes in time to use ([61, K]; ShankMatcher gives each part
+		the whole probe's), else worked out from these units' templates."""
 		import scipy.fft
 		self.fft = scipy.fft
 		self.units, self.peaks, self.sites = sorter.units, sorter.peaks, sorter.sites
@@ -485,9 +526,7 @@ class TemplateMatcher:
 		ok = self.sites >= 0
 		self.cols = np.where(ok, self.sites, 0) # a site missing (-1: a probe with fewer channels) as channel 0, weight 0
 		Tn = templates / self.noise[self.cols][:, None, :] * ok[:, None, :] # [units, 61, sites], noise units
-		shapes = Tn.transpose(0, 2, 1).reshape(-1, L)
-		_, _, vt = np.linalg.svd(shapes, full_matrices=False)
-		W = vt[:components].T # [61, K]
+		W = SharedShapes(Tn, components) if shapes is None else np.asarray(shapes, np.float64) # [61, K]
 		self.W = W # [61, K]: the shapes in time (the trained templates', kept when the templates move with the drift)
 		self.near = [np.flatnonzero(np.isin(self.peaks, s)) for s in sorter.near_sites] # units near each: their peak
 		# among its NEIGHBORS nearest sites
@@ -532,7 +571,7 @@ class TemplateMatcher:
 
 	def Follow(self, sorter):
 		"""Follow the probe's drift: every DRIFT_EVERY_S, the one shift up or down the probe of all the templates that
-		best fits the units' recent strong spikes (Measure), and the templates moved there (Move). Needs a file that
+		best fits the units' recent strong spikes (Terms), and the templates moved there (Move). Needs a file that
 		says where each site is (trained since); returns whether it follows."""
 		if sorter.site_z is None or sorter.site_x is None:
 			return False
@@ -579,7 +618,7 @@ class TemplateMatcher:
 	def Gather(self, found, bfirst):
 		"""The strong spikes found (sample from bfirst, unit, size, pass, in a group) alone (in the first pass, not in a
 		group, z at least DRIFT_Z x its unit's threshold): each one's samples as scored on its unit's sites, summed by
-		unit and by period, in the order of their samples, for Measure."""
+		unit and by period, in the order of their samples, for Terms."""
 		f = sorted((t, u) for t, u, a, p, g in found if p == 0 and not g and a * self.root[u] >= DRIFT_Z * self.zu[u])
 		if not f:
 			return
@@ -595,45 +634,49 @@ class TemplateMatcher:
 			sums[unit] += waves[i]
 			counts[unit] += 1
 
-	def Measure(self, at):
-		"""The drift at sample at: from the strong spikes of the window before it (Gather), each unit's mean (on its
-		sites, in noise units) fitted by its template moved by one shift for all, from where they are now (a Gauss-
-		Newton step: each unit's residual against its template, at its size, onto how its template changes as it moves,
-		weighted by its spikes). (how far the templates should be up the probe, um, or None with fewer than DRIFT_UNITS
-		units of DRIFT_UNIT_SPIKES; the units it took)."""
+	def Terms(self, at):
+		"""The drift at sample at, each unit's part of it: from the strong spikes of the window before it (Gather),
+		each unit's mean (on its sites, in noise units) fitted by its template moved by one shift for all, from where
+		they are now (a Gauss-Newton step: each unit's residual against its template, at its size, onto how its
+		template changes as it moves, weighted by its spikes). (each unit's numerator and denominator of the step,
+		whether it counts: DRIFT_UNIT_SPIKES): DriftStep puts them together, here (MoveNow) or across a multi-shank
+		probe's parts (ShankMatcher.MoveNow)."""
+		U = len(self.units)
+		num, den, use = np.zeros(U), np.zeros(U), np.zeros(U, bool)
 		last = at // self.every # the periods before it are complete
 		for k in [k for k in self.periods if k < last - self.window]:
 			del self.periods[k]
 		mine = [self.periods[k] for k in self.periods if last - self.window <= k < last]
 		if not mine:
-			return None, 0
+			return num, den, use
 		sums = sum(m[0] for m in mine)
 		counts = sum(m[1] for m in mine)
-		use = np.flatnonzero(counts >= DRIFT_UNIT_SPIKES)
-		if len(use) < DRIFT_UNITS:
-			return None, len(use)
-		scale = (1 / self.noise[self.cols[use]] * (self.sites[use] >= 0))[:, None, :] # [units, 1, sites]
-		M = sums[use] / counts[use][:, None, None] * scale
-		T = self.current[use] * scale
-		G = (self.Moved(self.moved + 1.0, use) - self.Moved(self.moved - 1.0, use)) / 2.0 * scale
+		use = counts >= DRIFT_UNIT_SPIKES
+		k = np.flatnonzero(use)
+		if not len(k):
+			return num, den, use
+		scale = (1 / self.noise[self.cols[k]] * (self.sites[k] >= 0))[:, None, :] # [units, 1, sites]
+		M = sums[k] / counts[k][:, None, None] * scale
+		T = self.current[k] * scale
+		G = (self.Moved(self.moved + 1.0, k) - self.Moved(self.moved - 1.0, k)) / 2.0 * scale
 		a = (M * T).sum(axis=(1, 2)) / np.maximum((T * T).sum(axis=(1, 2)), 1e-12)
 		r = M - a[:, None, None] * T
-		n = counts[use]
-		den = (n * a * a * (G * G).sum(axis=(1, 2))).sum()
-		if not den > 0:
-			return None, len(use)
-		return self.moved + float((n * a * (r * G).sum(axis=(1, 2))).sum() / den), len(use)
+		n = counts[k]
+		num[k] = n * a * (r * G).sum(axis=(1, 2))
+		den[k] = n * a * a * (G * G).sum(axis=(1, 2))
+		return num, den, use
 
 	def MoveNow(self, at):
-		"""At sample at: the drift measured, and the templates moved if it changed enough. The measure is rounded to
-		0.01 um: the samples as scored may differ in their last bits with how they came in pieces (a matrix product's
-		rounding, on some machines), and so the sums measured from; rounded, the templates move the same way."""
-		up, n = self.Measure(at)
-		if up is not None:
-			up = round(float(np.clip(up, -DRIFT_MAX_UM, DRIFT_MAX_UM)), 2)
-			if abs(up - self.moved) >= DRIFT_MOVE_UM:
-				self.Move(up)
+		"""At sample at: the drift measured (Terms, DriftStep), and the templates moved if it changed enough."""
+		up, n = DriftStep(*self.Terms(at), self.moved)
+		if up is not None and abs(up - self.moved) >= DRIFT_MOVE_UM:
+			self.Move(up)
 		self.drift_log.append((int(at), up, self.moved, n))
+
+	def Forget(self):
+		"""A new run (its samples counted from 0 again): the strong spikes gathered so far forgotten. The templates stay
+		where the drift moved them."""
+		self.periods = {}
 
 	def Build(self, templates):
 		"""Everything worked out from the templates' values (each unit's, on its sites, in the samples as scored): each
@@ -713,17 +756,7 @@ class TemplateMatcher:
 			return self.Step(first, x, last)
 		if self.tail is not None and first != self.tail_first + len(self.tail):
 			self.Reset()
-		if self.move_at is None:
-			self.move_at = (first // self.every + 1) * self.every
-		found = []
-		while first + len(x) > self.move_at:
-			cut = self.move_at - first
-			found.append(self.Step(first, x[:cut], upto=self.move_at - DRIFT_LAG, force=True))
-			self.MoveNow(self.move_at)
-			first, x = self.move_at, x[cut:]
-			self.move_at += self.every
-		found.append(self.Step(first, x, last, upto=None if last else self.move_at - DRIFT_LAG))
-		return Cat(found)
+		return FeedFollowing(self, first, x, last)
 
 	def Step(self, first, x, last=False, upto=None, force=False):
 		"""Feed's work for the samples given: template spikes judged up to sample upto at most (None: all that can be),
@@ -1121,6 +1154,213 @@ class TemplateMatcher:
 		return el.Spikes(bfirst + t, self.peaks[u], buf[t, self.peaks[u]], self.units[u], waves, sites.astype(np.int32))
 
 
+SPLITS = ("threads", "serial", "whole") # how the matcher takes a probe of independent parts (a multi-shank probe's
+# shanks): side by side in threads (the default), one after another, or the whole probe at once (the same spikes)
+PARTS_MOST = 4 # parts matched apart, at most (a Neuropixels 2.0 probe's four shanks): more (units far apart, in a
+# templates file without whitening) are put together with their neighbors
+
+
+def Parts(sorter, most=PARTS_MOST):
+	"""
+	The probe's independent parts, for its matcher: each channel's part (-1:
+	none, a channel no unit reaches), and each unit's. A part is a set of
+	channels that no unit's sites and no channel's whitening reach out of: on
+	a multi-shank probe (Neuropixels 2.0, NP2013), each shank, since a unit's
+	sites and a channel's whitening are its nearest on its own shank. One part
+	when they reach across (a single-shank probe, or shanks whose nearest
+	sites take in a neighbor's). More than most: those next to each other
+	(by their first channel) put together, about as many units in each.
+	"""
+	from scipy.sparse import coo_matrix
+	from scipy.sparse.csgraph import connected_components
+	n = len(sorter.noise)
+	rows, cols = [], []
+	for s in sorter.sites:
+		s = s[s >= 0]
+		if len(s):
+			rows += [int(s[0])] * len(s)
+			cols += s.tolist()
+	if getattr(sorter, "whiten", None) is not None:
+		r, c = np.nonzero(sorter.whiten)
+		rows += r.tolist()
+		cols += c.tolist()
+	graph = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+	_, label = connected_components(graph, directed=False) # numbered in the order of their first channels
+	parts, units = np.unique(label[sorter.peaks], return_counts=True)
+	group = -np.ones(label.max() + 1, np.int64) # each part's, with none for the channels no unit reaches
+	group[parts] = np.arange(len(parts)) if len(parts) <= most else (np.cumsum(units) - units) * most // units.sum()
+	label = group[label]
+	return label, label[sorter.peaks]
+
+
+def Matcher(sorter, z=None, threads=1, split="threads"):
+	"""The sorter's template matcher: with split "threads" or "serial" and a probe of independent parts (Parts), a
+	ShankMatcher, its parts side by side in threads or one after another; else (one part, or "whole") the whole
+	probe's TemplateMatcher. The same spikes, in the same order, either way."""
+	if split not in SPLITS:
+		raise el.EphysError("the matcher's split: {}, not {!r}".format(", ".join(SPLITS), split))
+	if split != "whole":
+		label, part_of_unit = Parts(sorter)
+		if len(np.unique(part_of_unit)) > 1:
+			return ShankMatcher(sorter, z, threads=threads, side_by_side=split == "threads", parts=(label,
+				part_of_unit))
+	return TemplateMatcher(sorter, z, threads=threads)
+
+
+class ShankMatcher:
+	"""
+	The TemplateMatcher's work split into the probe's independent parts
+	(Parts: a multi-shank probe's shanks), one TemplateMatcher each, side by
+	side in threads (or one after another). Nothing a part does changes
+	another's scores, so each part finds the spikes the whole probe's matcher
+	finds there; each part's matcher is given the whole probe's shared shapes
+	in time (its own would be another approximation of its templates, and
+	move a few spikes a sample or two), and the parts' spikes are put in the
+	whole probe's order (by sample, then by the unit's row in the templates
+	file). The whitening, a dense product mostly zeros across shanks, is a
+	quarter of the whole probe's work on a 4-shank probe; in threads, the
+	parts are matched in about the time of the biggest. Same interface as
+	TemplateMatcher for MatchingSorter: Feed, Flush, Reset, next, fast.
+	"""
+
+	def __init__(self, sorter, z=None, components=COMPONENTS, threads=1, fast=True, side_by_side=True, parts=None):
+		"""threads: each part's matcher's, for its scores. side_by_side: the parts in threads of their own (one
+		each), else one after another. parts: Parts(sorter), if worked out already."""
+		from types import SimpleNamespace
+		label, part_of_unit = parts if parts is not None else Parts(sorter)
+		n = len(sorter.noise)
+		# The shared shapes in time, from all the probe's units, as the whole probe's matcher has them
+		templates, noise = (sorter.templates_w, sorter.noise_w) if sorter.whiten is not None else (sorter.templates,
+			sorter.noise)
+		noise = np.where(noise > 0, noise, 1).astype(np.float32)
+		ok = sorter.sites >= 0
+		shapes = SharedShapes(templates / noise[np.where(ok, sorter.sites, 0)][:, None, :] * ok[:, None, :], components)
+		self.by_unit = np.argsort(sorter.units, kind="stable") # a spike's unit -> its row in the templates file
+		self.units_sorted = np.asarray(sorter.units)[self.by_unit]
+		self.parts = [] # (its channels, its units' rows in the sorter, its TemplateMatcher)
+		self.views = [] # each part's sorter, as its TemplateMatcher has it
+		for p in np.unique(part_of_unit):
+			ch = np.flatnonzero(label == p)
+			local = -np.ones(n, np.int64)
+			local[ch] = np.arange(len(ch))
+			r = np.flatnonzero(part_of_unit == p)
+			sites = np.where(sorter.sites[r] >= 0, local[np.maximum(sorter.sites[r], 0)], -1)
+			assert (sites[sorter.sites[r] >= 0] >= 0).all(), "a unit's sites reach out of its part"
+			view = SimpleNamespace(units=sorter.units[r], peaks=local[sorter.peaks[r]], sites=sites,
+				templates=sorter.templates[r], noise=sorter.noise[ch],
+				whiten=None if sorter.whiten is None else sorter.whiten[np.ix_(ch, ch)],
+				templates_w=None if sorter.templates_w is None else sorter.templates_w[r],
+				noise_w=None if sorter.noise_w is None else sorter.noise_w[ch],
+				match_z=None if sorter.match_z is None else sorter.match_z[r], compete=sorter.compete[r],
+				near_sites=sites[:, :el.NEIGHBORS], n_train=np.asarray(getattr(sorter, "n_train", np.zeros(len(
+				sorter.units))))[r], # (its units' priors: their spikes in training)
+				site_x=None if getattr(sorter, "site_x", None) is None else sorter.site_x[ch], # (following the drift)
+				site_z=None if getattr(sorter, "site_z", None) is None else sorter.site_z[ch],
+				rate=getattr(sorter, "rate", 30000.0))
+			self.parts.append((ch, r, TemplateMatcher(view, z, components, threads=threads, fast=fast, shapes=shapes)))
+			self.views.append(view)
+		self.pool = None
+		if side_by_side and len(self.parts) > 1:
+			from concurrent.futures import ThreadPoolExecutor
+			self.pool = ThreadPoolExecutor(len(self.parts), thread_name_prefix="campy ephys shank")
+		self.channels = n
+		self.drift = None # Follow: True once the templates follow the probe's drift, all parts as one
+		self.moved = 0.0 # um: how far every part's templates have been moved up
+		self.drift_log = [] # each measure: (sample, measured um or None, the templates moved to, units it took)
+		self.move_at = None # the next sample at which the drift is measured
+		self.fed = None # the sample after the last one fed
+
+	@property
+	def next(self):
+		return min(m.next for _, _, m in self.parts) if self.parts else None
+
+	@property
+	def fast(self):
+		return all(m.fast for _, _, m in self.parts)
+
+	@fast.setter
+	def fast(self, value):
+		for _, _, m in self.parts:
+			m.fast = value
+
+	def Reset(self):
+		for _, _, m in self.parts:
+			m.Reset()
+		self.move_at = self.fed = None
+
+	def Follow(self, sorter):
+		"""Follow the probe's drift, all parts as one, as the whole probe's matcher does (TemplateMatcher.Follow): each
+		part gathers its units' strong spikes; at each measure, every unit's part of the fit (Terms), put together in
+		the templates file's order, gives the one shift (DriftStep), and every part's templates are moved by it. The
+		same moves, and so the same spikes, as the whole probe's matcher."""
+		if not all([m.Follow(v) for (_, _, m), v in zip(self.parts, self.views)]) or not self.parts:
+			for _, _, m in self.parts:
+				m.drift = None
+			return False
+		self.every = self.parts[0][2].every
+		self.drift = True
+		return True
+
+	def Forget(self):
+		for _, _, m in self.parts:
+			m.Forget()
+
+	def MoveNow(self, at):
+		"""At sample at: the drift measured from all the parts' units (DriftStep), and every part's templates moved if it
+		changed enough (in their threads)."""
+		terms = self.Each(lambda ch, m: m.Terms(at))
+		U = len(self.by_unit)
+		num, den, use = np.zeros(U), np.zeros(U), np.zeros(U, bool)
+		for (_, r, _), (a, b, c) in zip(self.parts, terms):
+			num[r], den[r], use[r] = a, b, c
+		up, n = DriftStep(num, den, use, self.moved)
+		if up is not None and abs(up - self.moved) >= DRIFT_MOVE_UM:
+			self.Each(lambda ch, m: m.Move(up))
+			self.moved = up
+		self.drift_log.append((int(at), up, self.moved, n))
+
+	def Step(self, first, x, last=False, upto=None, force=False):
+		"""Every part's TemplateMatcher.Step, its spikes in the whole probe's order (Merged)."""
+		return self.Merged(self.Each(lambda ch, m: self.Global(ch, m.Step(first, np.ascontiguousarray(x[:, ch]), last,
+			upto, force))))
+
+	def Each(self, call):
+		if self.pool is None:
+			return [call(ch, m) for ch, _, m in self.parts]
+		return [f.result() for f in [self.pool.submit(call, ch, m) for ch, _, m in self.parts]]
+
+	def Global(self, ch, s):
+		"""A part's spikes with the probe's channel numbers."""
+		return el.Spikes(s.sample, ch[s.channel], s.amplitude, s.unit, s.waveforms,
+			np.where(s.neighbors >= 0, ch[np.maximum(s.neighbors, 0)], -1).astype(np.int32), s.frame)
+
+	def Merged(self, found):
+		"""The parts' spikes in the whole probe's order: by sample, then by the unit's row in the templates file."""
+		s = Cat(found)
+		if not len(s):
+			return s
+		row = self.by_unit[np.searchsorted(self.units_sorted, s.unit)]
+		return Take(s, np.lexsort((row, s.sample)))
+
+	def Feed(self, first, x, last=False):
+		"""As TemplateMatcher.Feed: following the drift, the parts' templates move at the same samples, by the same
+		shift (FeedFollowing, MoveNow)."""
+		if self.drift is None:
+			return self.Merged(self.Each(lambda ch, m: self.Global(ch, m.Feed(first, np.ascontiguousarray(x[:, ch]),
+				last))))
+		if self.fed is not None and first != self.fed:
+			self.Reset()
+		self.fed = first + len(x)
+		return FeedFollowing(self, first, x, last)
+
+	def Flush(self):
+		if self.drift is None:
+			return self.Merged(self.Each(lambda ch, m: self.Global(ch, m.Flush())))
+		if self.fed is None:
+			return el.Spikes()
+		return self.Feed(self.fed, np.zeros((0, self.channels), np.float32), last=True)
+
+
 class MatchingSorter(TemplateSorter):
 	"""
 	The sorter that finds spikes with the templates too (TemplateMatcher):
@@ -1130,16 +1370,20 @@ class MatchingSorter(TemplateSorter):
 	both finders have judged them.
 	"""
 
-	def __init__(self, path, z=None, threads=1, follow=True):
+	def __init__(self, path, z=None, threads=1, split="threads", follow=True):
 		"""z: every unit's template-spike threshold; None: each unit's learned in training (Z_THRESHOLD for a file
-		without them). threads: the matcher's scores worked out in this many threads. follow: the templates follow the
-		probe's drift (TemplateMatcher.Follow; a file trained before it can't)."""
+		without them). threads: the matcher's scores worked out in this many threads. split: a probe of independent
+		parts (a multi-shank probe's shanks) matched "threads", side by side in threads; "serial", one after another;
+		"whole", the whole probe at once (Matcher: the same spikes). follow: the templates follow the probe's drift
+		(TemplateMatcher.Follow, ShankMatcher.Follow; a file trained before it can't)."""
 		super().__init__(path)
-		self.matcher = TemplateMatcher(self, z, threads=threads)
+		self.matcher = Matcher(self, z, threads, split)
+		self.parts = len(self.matcher.parts) if isinstance(self.matcher, ShankMatcher) else 1 # the probe's, matched
 		self.follows = bool(follow) and self.matcher.Follow(self)
-		self.name = "Kilosort 4 templates, matched ({} units, {}{})".format(self.given, "z {:g}".format(z) if z is not
-			None else "each unit's threshold" if self.match_z is not None else "z {:g}".format(Z_THRESHOLD),
-			", following the drift" if self.follows else "")
+		self.name = "Kilosort 4 templates, matched ({} units, {}{}{})".format(self.given, "z {:g}".format(z) if z is
+			not None else "each unit's threshold" if self.match_z is not None else "z {:g}".format(Z_THRESHOLD),
+			", {} parts {}".format(self.parts, "side by side" if self.matcher.pool is not None else "one after another")
+			if self.parts > 1 else "", ", following the drift" if self.follows else "")
 		self.pending = el.Spikes()
 		self.recent = el.Spikes() # template spikes given out, the last few samples: for the next threshold spikes
 
@@ -1148,7 +1392,7 @@ class MatchingSorter(TemplateSorter):
 		moved them."""
 		self.matcher.Reset()
 		if self.follows: # (its samples counted from 0 again)
-			self.matcher.periods = {}
+			self.matcher.Forget()
 		self.pending, self.recent = el.Spikes(), el.Spikes()
 
 	@property
@@ -1192,17 +1436,18 @@ class MatchingSorter(TemplateSorter):
 		return self.Release(np.iinfo(np.int64).max)
 
 
-def Sorter(path, match=None, threads=1, follow=True):
+def Sorter(path, match=None, threads=1, split="threads", follow=True):
 	"""The live sorter from a templates file: match None, "" or 0: the threshold's spikes sorted (TemplateSorter);
 	"learned": spikes found by the templates too, each unit at its threshold learned in training (MatchingSorter); a
-	number: every unit at that z. threads: the matcher's, for its scores. follow: its templates follow the drift."""
+	number: every unit at that z. threads: the matcher's, for its scores. split: MatchingSorter's. follow: its
+	templates follow the drift."""
 	if match in (None, "", 0, "0", "off"):
 		return TemplateSorter(path)
 	try:
 		z = None if match == "learned" else float(match)
 	except ValueError:
 		raise el.EphysError("--match: \"learned\", a number or 0, not {!r}".format(match))
-	return MatchingSorter(path, z, threads, follow)
+	return MatchingSorter(path, z, threads, split, follow)
 
 
 # ---------------------------------------------------------------- training and evaluation
@@ -1375,7 +1620,8 @@ def Learn(data, stream, path, times, clusters, start, end, say=print):
 	replayed through the matching sorter with the templates in path, every unit's spikes looked at from LEARN_Z, and
 	paired with Kilosort's (times, clusters) from a second in (as live, the filter settles first)."""
 	t0 = time.monotonic()
-	sorter = MatchingSorter(path, LEARN_Z, follow=False) # (the training span is where the templates are)
+	sorter = MatchingSorter(path, LEARN_Z, split="whole", follow=False) # each spike's record is the whole probe's
+	# matcher's; and the training span is where the templates are
 	Fast(wait=True)
 	sorter.matcher.record = []
 	ReplayMatched(data, stream, start, end, sorter)
@@ -1414,14 +1660,14 @@ def ReplayMatched(data, stream, start, end, sorter, piece_s=0.1):
 
 
 def Evaluate(data, stream, phy, templates, span=None, warm_s=1.0, say=print, report=None, match=None, threads=1,
-		follow=True):
+		split="threads", follow=True):
 	"""The templates' sort of the samples in span against Kilosort's there: per unit (the templates' units with a
 	label in report; default all) the share of its Kilosort spikes found live and given to it (sensitivity), and the
 	share of the live spikes given to it that are its (precision); the live spikes the templates left unsorted; the
 	time a spike took to sort. Every unit with a template competes for the spikes (mua units' templates take their
 	own spikes from the good units'), and a live spike is a unit's when it matches one of that unit's Kilosort
-	spikes. match, follow: as Sorter's."""
-	sorter = Sorter(templates, match, threads, follow)
+	spikes. match, split, follow: as Sorter's."""
+	sorter = Sorter(templates, match, threads, split, follow)
 	match = isinstance(sorter, MatchingSorter) and match
 	sort = ReadPhy(phy, tuple(set(str(l) for l in sorter.labels)))
 	start, end = Span(span, stream.rate, len(data))
@@ -1487,6 +1733,8 @@ def Evaluate(data, stream, phy, templates, span=None, warm_s=1.0, say=print, rep
 		"sort_us_per_spike": round(per_spike_us, 1), "sort_s_per_s": round(per_second, 3),
 		"match_z": (match if match == "learned" else float(match)) if match else None,
 		"numba": FastStatus()["numba"] if match and sorter.matcher.fast else None, "threads": threads,
+		"split": (("threads" if sorter.matcher.pool is not None else "serial") if sorter.parts > 1 else "whole")
+			if match else None, "parts": sorter.parts if match else None, # as the sorter matched, not as asked
 		"given_per_s": round(float(np.isin(spikes.unit, [u for u, c in zip(units, sorter.compete) if not c]).sum()) /
 			((end - start) / stream.rate), 1),
 		"template_spikes": int((spikes.unit >= 0).sum()) if match else None,
