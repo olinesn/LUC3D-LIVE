@@ -522,7 +522,7 @@ class TemplateMatcher:
 		self.record = None # a list: each template spike found, (sample, unit's index, z, size, pass, in a group, the
 		# score of the data as it came (before any spike was taken away), the cosine of the data with the template)
 		self.noise = np.where(noise > 0, noise, 1).astype(np.float32) # each channel's, in the samples scored
-		U, L = len(self.units), el.BEFORE + el.AFTER
+		U = len(self.units)
 		ok = self.sites >= 0
 		self.cols = np.where(ok, self.sites, 0) # a site missing (-1: a probe with fewer channels) as channel 0, weight 0
 		Tn = templates / self.noise[self.cols][:, None, :] * ok[:, None, :] # [units, 61, sites], noise units
