@@ -13,6 +13,9 @@ import pytest
 from campy import ephyslive as el, ephyssort as es
 from test_ephyslive import RATE, UV, WriteBin
 
+# CPU-heavy (numba's spike sorting and template matching: 54% of the whole suite's CPU time): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
+pytestmark = pytest.mark.heavy
+
 # (peak channel, trough uV, trough width ms, bump after it as a share of the trough, label)
 UNITS = [(12, 200, 0.12, 0.35, "good"), (14, 140, 0.30, 0.15, "good"), # one site apart, different shapes
 	(40, 180, 0.10, 0.50, "good"), (47, 180, 0.10, 0.50, "good"), # the same shape, 3 rows apart (45 um)
