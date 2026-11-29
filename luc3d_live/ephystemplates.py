@@ -42,7 +42,7 @@ def Bouts(folder, probe=None, say=print):
 	folder: the recording's folder, its spikeglx folder, or a run folder. A file whose .meta SpikeGLX didn't finish
 	(no fileSizeBytes, or another size) is left out, and said."""
 	found = {}
-	for path in glob.glob(os.path.join(folder, "**", "*.ap.bin"), recursive=True):
+	for path in glob.glob(os.path.join(glob.escape(folder), "**", "*.ap.bin"), recursive=True):
 		if not BOUT.search(os.path.basename(path)):
 			continue
 		meta_path = path[:-4] + ".meta"
