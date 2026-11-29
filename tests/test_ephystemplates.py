@@ -14,6 +14,9 @@ import pytest
 from campy import ephyslive as el, ephystemplates as et
 from test_ephyssort import Recording, WritePhy
 
+# CPU-heavy (training templates from a session (numba)): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
+pytestmark = pytest.mark.heavy
+
 RUN = "chronic_2026-11-17_15-08-09"
 
 
