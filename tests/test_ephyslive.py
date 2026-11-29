@@ -174,7 +174,7 @@ class ByChannel:
 def test_a_sorter_s_units_reach_the_view(recording):
 	data, geometry, truth = recording
 	engine = Engine(data, geometry, sorter=ByChannel())
-	spikes = RunAll(engine)
+	RunAll(engine)
 	snap = engine.live.Snapshot(snippet_units=[0, 1, 2])
 	assert set(snap["spikes"]["unit"]) <= {0, 1, 2}
 	assert snap["rates"]["unit"] and all(r > 0 for r in snap["rates"]["unit"].values())

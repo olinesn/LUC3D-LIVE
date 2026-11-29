@@ -451,7 +451,7 @@ def Run(a, rest):
 	atexit.register(Save, a, st)
 	try:
 		live.Main(rest)
-	except SystemExit as e:
+	except SystemExit:
 		Save(a, st)
 		raise
 
