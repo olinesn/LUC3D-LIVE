@@ -1956,7 +1956,7 @@ class FixedEngine:
 			class Net(torch.nn.Module):
 				def __init__(self):
 					super().__init__()
-					self.body = cpu
+					self.body = cpu # noqa: F821 (cpu is deleted below, after Net() has run)
 
 				def forward(self, x):
 					return self.body(x)[head].float()

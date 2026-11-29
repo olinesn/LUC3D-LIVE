@@ -299,7 +299,7 @@ def test_the_panel_warns_in_red_and_shows_the_tracking_strip(qt, window):
 	assert "above 20 px, drawn dimmed" in win.status.text()
 	# The strip: #2's newest columns red
 	image = win.strips.pixmap().toImage()
-	h, w = image.height(), image.width()
+	w = image.width()
 	strip = np.array([[image.pixelColor(x, y).getRgb()[:3] for x in range(w - 6, w - 1)]
 		for y in range(2 * (liveview.STRIP_H + 6) + 4, 2 * (liveview.STRIP_H + 6) + liveview.STRIP_H)])
 	assert like(strip[..., ::-1], liveview.WARN).all() # RGB as BGR

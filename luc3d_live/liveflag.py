@@ -243,7 +243,6 @@ def FlagBlock(log, first, block, s, out, centres3d):
 	kp = np.asarray(block["keypoints"], float)  # B, C, I, N, 2
 	vals = np.asarray(block["peak_vals"], float)  # B, C, I, N
 	cen = np.asarray(block["centroids"], float)  # B, C, I, 2
-	found = np.asarray(block["found"], int)  # B, C
 	det = np.isfinite(cen).all(-1) | np.isfinite(kp).all(-1).any(-1)  # B, C, I
 	where = np.where(np.isfinite(cen), cen, Centres(kp))
 
@@ -486,7 +485,7 @@ def Sample(logs, flags, events, s):
 	n_random = int(round(s.budget * s.random))
 	n_flagged = s.budget - n_random
 	by_reason = {r: [i for i, e in enumerate(events) if e["reason"] == r] for r in REASONS}
-	used, turn = set(), {r: 0 for r in REASONS}
+	used = set()
 	while sum(p["why"] != "random" for p in picked) < n_flagged:
 		progress = False
 		for reason in REASONS:
