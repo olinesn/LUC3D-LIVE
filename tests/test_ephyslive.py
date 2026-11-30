@@ -393,6 +393,48 @@ def test_serve_ends_its_threads_before_closing_spikeglx_s_connection(tmp_path, m
 	assert not [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
 
 
+def test_ctrl_c_ends_serve_through_stop(tmp_path, monkeypatch, recording):
+	# Ctrl-C while campy-ephys serve waits: its own handler marks the press, raising nothing, and serve ends through
+	# Stop as Ctrl-C did; a second Ctrl-C during Stop (the panel's "Ctrl-C again closes now") is only marked too, so
+	# Stop isn't left halfway with SpikeGLX's connection open under the reading thread. The handler is put back after.
+	# Python's own KeyboardInterrupt could escape the loop's except on Python 3.14, at its jump back, and serve then
+	# ended without Stop (campy/ctrlc.py)
+	import argparse, signal, threading
+	data, _, _ = recording
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(FakeState(tmp_path, data[:, :16])))
+	monkeypatch.setenv("CAMPY_EPHYS_KEY", "k")
+	monkeypatch.setattr(el, "LowerPriority", lambda: None) # not this test's process
+	previous = signal.signal(signal.SIGINT, signal.default_int_handler) # as from a console
+	returned = []
+
+	def ParentAlive(pid): # the loop's look at its parent, each half second: Ctrl-C comes here
+		if not returned:
+			signal.raise_signal(signal.SIGINT)
+			returned.append("loop")
+		return True
+	Stop = el.Stop
+
+	def Stopping(*a, **k):
+		signal.raise_signal(signal.SIGINT)
+		returned.append("Stop")
+		return Stop(*a, **k)
+	monkeypatch.setattr(el, "ParentAlive", ParentAlive)
+	monkeypatch.setattr(el, "Stop", Stopping)
+	said = []
+	before = set(threading.enumerate())
+	args = argparse.Namespace(replay=None, sdk=FAKE_SDK, host="127.0.0.1", port=4142, ip=0, spikeglx_filter=False,
+		speed=1.0, threshold=4.5, idle_s=60.0, parent=os.getpid(), obx_ip=-1, camera_bit=2, pico_status=None,
+		templates=None, match="0", threads=1, no_drift=False)
+	try:
+		assert el.Serve(args, out=lambda line, flush=False: said.append(line)) == 0
+		assert returned == ["loop", "Stop"], returned
+		assert not [line for line in said if "ending." in line], said # neither idle nor its parent gone: Ctrl-C
+		assert not [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+		assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+	finally:
+		signal.signal(signal.SIGINT, previous)
+
+
 def test_serve_with_a_read_that_never_returns_leaves_spikeglx_s_connection_open():
 	# A call into SpikeGLX's SDK that doesn't return: serve says so after its wait, doesn't close the handle under
 	# it, and returns 3, for which Main ends the process without the interpreter's shutdown

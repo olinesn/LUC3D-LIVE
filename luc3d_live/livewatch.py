@@ -48,7 +48,7 @@ recording, it watches on to its end).
 
 import argparse, collections, json, os, sys, time
 
-from campy import children, livefeed, livehealth, liveresults, notify, stopfile, strictjson
+from campy import children, ctrlc, livefeed, livehealth, liveresults, notify, stopfile, strictjson
 
 OFFSET_HOLD_S = 10.0
 COUNTS_HOLD_S = 30.0
@@ -206,9 +206,16 @@ def Run(args, notifier=None, say=print):
 	stopWatch = stopfile.Watch(os.path.abspath(args.stop_file), stopping.append).Start() \
 		if getattr(args, "stop_file", None) else None
 	launcher = getattr(args, "launcher_pid", 0)
+	# Ctrl-C only marks the press, which the loop looks at: Python's own KeyboardInterrupt could escape the except
+	# below on Python 3.13+, at one of the loop's jumps back (campy/ctrlc.py)
+	pressed = []
+	release_ctrl_c = ctrlc.Catch(lambda: pressed.append(True))
 	try:
 		while True:
 			now = time.monotonic()
+			if pressed:
+				say("campy-watch: stopped (Ctrl-C).")
+				break
 			if stopping:
 				say("campy-watch: stopped (its stop file).")
 				break
@@ -287,9 +294,10 @@ def Run(args, notifier=None, say=print):
 				checked = now
 				w.Check(now)
 			time.sleep(0.01 if readers is not None else 0.2)
-	except KeyboardInterrupt:
+	except KeyboardInterrupt: # Python's own Ctrl-C, where campy-watch couldn't set its own (ctrlc.Catch)
 		say("campy-watch: stopped (Ctrl-C).")
 	finally:
+		release_ctrl_c() # a Ctrl-C while the alerts are sent: as before
 		if stopWatch is not None:
 			stopWatch.Stop()
 		for r in readers or ():
