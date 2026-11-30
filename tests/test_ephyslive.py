@@ -327,6 +327,75 @@ def test_reads_spikeglx_live_with_read_only_calls(tmp_path, monkeypatch, recordi
 		source.sdk.c_sglx_setRecordingEnable
 
 
+def test_serve_ends_its_threads_before_closing_spikeglx_s_connection(tmp_path, monkeypatch, recording):
+	# campy-ephys serve, ending (nothing asked for idle_s), while its reading thread is inside a fetch: the connection
+	# to SpikeGLX is closed only once that fetch has returned, and serve returns with none of its threads running. It
+	# closed the handle under the fetch and left the interpreter to shut down with the reading thread still inside
+	# SpikeGLX's library (the panel's campy-ephys serve aborted as it ended, GitHub's Linux runner, 29 November)
+	import argparse, threading
+	from campy import spikeglx
+	data, _, _ = recording
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(FakeState(tmp_path, data[:, :16])))
+	monkeypatch.setenv("CAMPY_EPHYS_KEY", "k")
+	monkeypatch.setattr(el, "LowerPriority", lambda: None) # not this test's process
+	sdk = spikeglx.Sdk(FAKE_SDK)
+	fetching, ending, closed_during_fetch = threading.Event(), threading.Event(), []
+	Fetch, Destroy = sdk.c_sglx_fetch, sdk.c_sglx_destroyHandle
+
+	def SlowFetch(*a):
+		fetching.set()
+		try:
+			got = Fetch(*a)
+			if ending.wait(0.05): # serve is ending while this fetch runs: SpikeGLX takes a while to answer
+				time.sleep(1.0)
+			return got
+		finally:
+			fetching.clear()
+
+	def Destroyed(h):
+		closed_during_fetch.append(fetching.is_set())
+		return Destroy(h)
+	monkeypatch.setattr(sdk, "c_sglx_fetch", SlowFetch)
+	monkeypatch.setattr(sdk, "c_sglx_destroyHandle", Destroyed)
+	said = []
+
+	def Out(line, flush=False):
+		said.append(line)
+		if "nothing asked" in line: # the moment it ends: with a fetch under way
+			assert fetching.wait(5)
+			ending.set()
+	before = set(threading.enumerate())
+	args = argparse.Namespace(replay=None, sdk=FAKE_SDK, host="127.0.0.1", port=4142, ip=0, spikeglx_filter=False,
+		speed=1.0, threshold=4.5, idle_s=1.0, parent=0, obx_ip=-1, camera_bit=2, pico_status=None, templates=None,
+		match="0", threads=1, no_drift=False)
+	assert el.Serve(args, out=Out) == 0
+	assert said[0].startswith("EPHYS_PORT ") and "nothing asked for 1 s" in said[-1]
+	assert closed_during_fetch == [False]
+	assert not [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+
+
+def test_serve_with_a_read_that_never_returns_leaves_spikeglx_s_connection_open():
+	# A call into SpikeGLX's SDK that doesn't return: serve says so after its wait, doesn't close the handle under
+	# it, and returns 3, for which Main ends the process without the interpreter's shutdown
+	import threading, types
+	release = threading.Event()
+	reader = threading.Thread(target=release.wait, daemon=True, name="campy ephys reader")
+	reader.start()
+	server = types.SimpleNamespace(shutdown=lambda: None, server_close=lambda: None)
+	serving = threading.Thread(target=lambda: None)
+	serving.start()
+	closed, said = [], []
+	source = types.SimpleNamespace(Close=lambda: closed.append(True))
+	try:
+		code = el.Stop({}, server, serving, reader, types.SimpleNamespace(worker=None), source,
+			out=lambda line, flush=False: said.append(line), timeout=0.3)
+	finally:
+		release.set()
+	assert code == 3 and not closed
+	assert said == ["campy-ephys serve: campy ephys reader still running after 0.3 s: ending without closing "
+		"SpikeGLX's connection."]
+
+
 def test_no_run_then_a_run(tmp_path, monkeypatch, recording):
 	data, geometry, _ = recording
 	state = FakeState(tmp_path, data[:, :16], running=False, t_run=None)

@@ -13,6 +13,9 @@ import pytest
 from campy import ephyslive as el, ephyssort as es
 from test_ephyslive import RATE, UV, WriteBin
 
+# CPU-heavy (numba's spike sorting and template matching: 54% of the whole suite's CPU time): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
+pytestmark = pytest.mark.heavy
+
 # (peak channel, trough uV, trough width ms, bump after it as a share of the trough, label)
 UNITS = [(12, 200, 0.12, 0.35, "good"), (14, 140, 0.30, 0.15, "good"), # one site apart, different shapes
 	(40, 180, 0.10, 0.50, "good"), (47, 180, 0.10, 0.50, "good"), # the same shape, 3 rows apart (45 um)
@@ -512,6 +515,8 @@ def test_numba_loop_gives_numpys_spikes_to_the_last_bit(sorted_recording):
 
 def test_numba_off_or_missing_leaves_numpy(monkeypatch, sorted_recording):
 	import sys
+	from conftest import NumbaLoadersDone
+	NumbaLoadersDone() # none still compiling when numba is hidden below
 	tmp, bin_path, phy, times, clusters = sorted_recording
 	out = str(tmp / "templates_numba_off.npz")
 	assert el.Main(["train", "--replay", bin_path, "--phy", phy, "--out", out, "--span", ":5", "--no-learn"]) == 0
@@ -519,12 +524,14 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch, sorted_recording):
 	want, _ = Matched(out, source, 0, int(3 * RATE), False, 7)
 	idle = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
 	# CAMPY_NUMBA=0: not loaded at all
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(es, "_FAST", dict(idle))
 	monkeypatch.setenv("CAMPY_NUMBA", "0")
 	got, _ = Matched(out, source, 0, int(3 * RATE), True, 7)
 	assert es.FastStatus()["state"] == "off" and es.Fast(wait=True) is None
 	assert np.array_equal(got.sample, want.sample) and np.array_equal(got.unit, want.unit)
 	# No numba: said so, and numpy
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(es, "_FAST", dict(idle))
 	monkeypatch.delenv("CAMPY_NUMBA")
 	monkeypatch.setitem(sys.modules, "numba", None)

@@ -14,6 +14,9 @@ import pytest
 from campy import ephyslive as el, ephystemplates as et
 from test_ephyssort import Recording, WritePhy
 
+# CPU-heavy (training templates from a session (numba)): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
+pytestmark = pytest.mark.heavy
+
 RUN = "chronic_2026-11-17_15-08-09"
 
 
@@ -192,6 +195,10 @@ def test_kilosort_failing_stops_it_and_says_so(session, tmp_path, monkeypatch):
 		et.Templates(rec, str(tmp_path / "t"), sys.executable, minutes=0.05, say=said.append)
 	assert any("CUDA out of memory" in s for s in said)
 	assert not os.path.exists(str(tmp_path / "t" / "templates.npz"))
-	# The command line says it too, and ends 1
+	# The command line says it too, and ends 1. Its process lowers its own priority (LowerPriority), for good: here it
+	# would be the test's, and every campy-acquire later tests start would inherit nice 10 (tests/conftest.py)
+	lowered = []
+	monkeypatch.setattr(el, "LowerPriority", lambda: lowered.append(True))
 	assert el.Main(["templates", "--session", rec, "--out", str(tmp_path / "t"), "--kilosort-python",
 		sys.executable, "--minutes", "0.05"]) == 1
+	assert lowered == [True]
