@@ -337,7 +337,8 @@ def test_reads_spikeglx_live_with_read_only_calls(tmp_path, monkeypatch, recordi
 	# At most a read every 50 ms (every_s), not one per 2 ms of samples: counted over the time the reads took, by the
 	# times the source itself spaces them by (when it asked SpikeGLX), so the bound is exact however long they took
 	assert engine.stats["reads"] == len(fetched)
-	assert engine.stats["reads"] <= (fetched[-1] - fetched[0]) / source.every_s + 2
+	# The 50 ms is the promise, not source.every_s: a reader set to pace faster would loosen a bound taken from it
+	assert engine.stats["reads"] <= (fetched[-1] - fetched[0]) / 0.05 + 2
 	# Only fetches: nothing set, started or stopped
 	calls = json.loads(state.read_text())["calls"]
 	assert set(calls) == {"fetch"}
