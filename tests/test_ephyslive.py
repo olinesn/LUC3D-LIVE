@@ -305,13 +305,17 @@ def test_reads_spikeglx_live_with_read_only_calls(tmp_path, monkeypatch, recordi
 	engine = el.Engine(source)
 	firsts = []
 	t0 = time.monotonic()
-	while time.monotonic() - t0 < 1.0:
+	began = None # the second of reading counted from the first piece, not from the start: opening the stream and the
+	# filter's first piece took 0.3 s of it on a busy runner (GitHub's Python 3.9, 29 November 2026: 20,567 samples)
+	while time.monotonic() - t0 < 10.0 and (began is None or time.monotonic() - began < 1.0):
 		if engine.stream is None:
 			engine.Start()
 		piece_n = engine.Step()
 		if piece_n:
+			began = began or time.monotonic()
 			firsts.append(engine.expected - piece_n)
 		time.sleep(0.02)
+	assert began is not None, "no piece read in 10 s"
 	source.Close()
 	assert engine.stream is not None and len(engine.stream.uv) == 32 and engine.stream.rate == 30000
 	assert np.allclose(engine.stream.uv, UV)
