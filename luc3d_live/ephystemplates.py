@@ -7,6 +7,10 @@ Pico's gate: <run>_g0_t0, _t1, ...), and Kilosort and the trainer take one.
 
   campy-ephys templates --session <recording folder> --out <folder> --kilosort-python <its python>
 
+Sort() runs in Kilosort's environment, whose Python can be older than campy's
+(3.11 on the rig): this file, campy/ephyslive.py and campy/__init__.py stay
+written for 3.11 (ruff.toml checks it).
+
 Each step is skipped when its output is already there, so a run that stopped
 goes on from where it was. It reads the session's files and writes only in
 --out. Run it when nothing records: Kilosort holds the GPU for minutes, and
