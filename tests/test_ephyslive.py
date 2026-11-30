@@ -426,8 +426,11 @@ def test_ctrl_c_ends_serve_through_stop(tmp_path, monkeypatch, recording):
 		speed=1.0, threshold=4.5, idle_s=60.0, parent=os.getpid(), obx_ip=-1, camera_bit=2, pico_status=None,
 		templates=None, match="0", threads=1, no_drift=False)
 	try:
-		assert el.Serve(args, out=lambda line, flush=False: said.append(line)) == 0
-		assert returned == ["loop", "Stop"], returned
+		try:
+			code = el.Serve(args, out=lambda line, flush=False: said.append(line))
+		except KeyboardInterrupt: # not out of the test: it would end pytest
+			pytest.fail("Ctrl-C ended campy-ephys serve with a KeyboardInterrupt ({})".format(returned))
+		assert code == 0 and returned == ["loop", "Stop"], (code, returned)
 		assert not [line for line in said if "ending." in line], said # neither idle nor its parent gone: Ctrl-C
 		assert not [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
 		assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
