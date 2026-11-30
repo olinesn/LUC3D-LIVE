@@ -305,7 +305,7 @@ def test_the_health_badge_goes_under_the_name_line_where_both_do_not_fit():
 	PAD = liveview.PAD
 	ahead = types.SimpleNamespace(cameras=[types.SimpleNamespace(problems=[("1 FRAME AHEAD", "")], fps=30.0)])
 	fine = types.SimpleNamespace(cameras=[types.SimpleNamespace(problems=[], fps=30.0)])
-	name = "1  Camera0  frame 9,149  0:05:04.93  found 3  zoom 1.6x" # the ChronicRecord PC's, 2026-10-21
+	name = "1  Camera0  frame 9,149  0:05:04.93  found 3  zoom 1.6x" # the Dell Pro Max Slim FCS1250's, 2026-10-21
 	header = liveview.TextBox(name, (PAD, PAD + 12), 0.5)
 	text, at, color, box, wrong, where = liveview.Viewer.Badge(None, 0, ahead, 800, header)
 	assert text == "1 FRAME AHEAD" and at[1] == PAD + 12 and (color, box, wrong) == ((255, 255, 255), liveview.WARN, True)
