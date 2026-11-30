@@ -1142,7 +1142,7 @@ def Serve(args, out=print):
 	the program that started it (--parent) has ended, or at Ctrl-C.
 	"""
 	import http.server
-	from campy import strictjson
+	from campy import ctrlc, strictjson
 	from urllib.parse import parse_qs, urlparse
 	LowerPriority()
 	# The filter's library, loaded here before any thread starts: the reading thread loaded it on its first read,
@@ -1287,18 +1287,28 @@ def Serve(args, out=print):
 
 	reader = threading.Thread(target=Read, daemon=True, name="campy ephys reader")
 	reader.start()
+	# Ctrl-C only marks the press, which the loop looks at: Python's own KeyboardInterrupt could escape the except
+	# below on Python 3.14, at the loop's jump back, and serve then ended without Stop (campy/ctrlc.py). Kept through
+	# Stop, so that a second Ctrl-C (the panel's "Ctrl-C again closes now") doesn't end it halfway either
+	pressed = []
+	release_ctrl_c = ctrlc.Catch(lambda: pressed.append(True))
 	try:
-		while True:
-			time.sleep(0.5)
-			if time.monotonic() - state["asked"] > args.idle_s:
-				out("campy-ephys serve: nothing asked for {:g} s: ending.".format(args.idle_s), flush=True)
-				break
-			if args.parent and not ParentAlive(args.parent):
-				out("campy-ephys serve: the program that started it has ended: ending.", flush=True)
-				break
-	except KeyboardInterrupt:
-		pass
-	return Stop(state, server, serving, reader, engine, source, out)
+		try:
+			while not pressed:
+				time.sleep(0.5)
+				if pressed:
+					break
+				if time.monotonic() - state["asked"] > args.idle_s:
+					out("campy-ephys serve: nothing asked for {:g} s: ending.".format(args.idle_s), flush=True)
+					break
+				if args.parent and not ParentAlive(args.parent):
+					out("campy-ephys serve: the program that started it has ended: ending.", flush=True)
+					break
+		except KeyboardInterrupt: # Python's own Ctrl-C, where serve couldn't set its own (ctrlc.Catch)
+			pass
+		return Stop(state, server, serving, reader, engine, source, out)
+	finally:
+		release_ctrl_c()
 
 
 def Stop(state, server, serving, reader, engine, source, out=print, timeout=SERVE_STOP_S):

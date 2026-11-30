@@ -280,3 +280,86 @@ def test_a_camera_unplugged_is_not_the_recordings_end(monkeypatch):
 			w.Close()
 		thread.join(10)
 	assert not thread.is_alive() and "campy-watch: the recording ended." in said, said # every feed ended: now it ends
+
+
+@pytest.fixture
+def python_ctrl_c():
+	# Python's own Ctrl-C handler, as in campy-watch started from a console, whatever the test runner's process has
+	import signal
+	previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+	yield
+	signal.signal(signal.SIGINT, previous)
+
+
+def test_ctrl_c_is_only_marked_and_stops_campy_watch_as_before(monkeypatch, python_ctrl_c):
+	# Ctrl-C while campy-watch waits for the feed: its own handler marks the press, raising nothing, and its loop
+	# stops as Ctrl-C did ("stopped (Ctrl-C)."), its handler put back. Python's own KeyboardInterrupt, raised
+	# wherever the main thread was, could escape the loop's except on Python 3.13+, at a jump back that no handler
+	# covers (campy/ctrlc.py)
+	import signal
+	returned = []
+
+	def Attach(names): # no feed yet; Ctrl-C comes here
+		signal.raise_signal(signal.SIGINT)
+		returned.append(True) # not raised
+	monkeypatch.setattr(livewatch, "Attach", Attach)
+	said = []
+	n = notify.Notifier("Test rig", channels=[Capture()], background=False, say=lambda t: None)
+	args = types.SimpleNamespace(name="cc-none", cameras=1, rings="", stop_file=None, launcher_pid=0, bad_px=20.0,
+		source="campy-watch")
+	assert livewatch.Run(args, n, said.append) == 0
+	assert returned == [True] and said[-1] == "campy-watch: stopped (Ctrl-C).", said
+	assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Ctrl-C to the process from another thread, as on Linux and macOS")
+def test_ctrl_c_at_any_instruction_of_campy_watch_stops_it(monkeypatch, python_ctrl_c):
+	# campy-watch watching three cameras' feeds, its loop not sleeping (so Ctrl-C comes while it runs its own
+	# instructions), Ctrl-C from another thread at a random moment: it stops as Ctrl-C does, every time. With Python's
+	# own handler, on Python 3.13.9, some ended with a KeyboardInterrupt past its except and finally (campy/ctrlc.py)
+	import os, random, signal, threading, time
+	import numpy as np
+	from campy import livefeed
+	from test_livefeed import name
+
+	class Spin: # campy-watch's time, its waits taking no time
+		sleep = staticmethod(lambda seconds: None)
+
+		def __getattr__(self, attr):
+			return getattr(time, attr)
+	monkeypatch.setattr(livewatch, "time", Spin())
+
+	def ctrl_c(said, wait, done):
+		deadline = time.monotonic() + 10
+		while not any(t.startswith("campy-watch: watching") for t in said) and time.monotonic() < deadline:
+			time.sleep(0.005)
+		time.sleep(wait)
+		os.kill(os.getpid(), signal.SIGINT)
+		while not done.wait(3.0): # lost: a second one, which fails the test below
+			lost.append(True)
+			os.kill(os.getpid(), signal.SIGINT)
+	lost = []
+	for trial in range(5):
+		prefix = name()
+		writers = [livefeed.RingWriter(livefeed.RingName(prefix, c), (8, 8), np.uint8, frameRate=100.0,
+			cameraName="Camera{}".format(c)) for c in range(3)]
+		said, done = [], threading.Event()
+		n = notify.Notifier("Test rig", channels=[Capture()], background=False, say=lambda t: None)
+		args = types.SimpleNamespace(name=prefix, cameras=3, rings="", stop_file=None, launcher_pid=0, bad_px=20.0,
+			source="campy-watch")
+		try:
+			for w in writers:
+				w.Write(np.zeros((8, 8), np.uint8), 1, 1000)
+			threading.Thread(target=ctrl_c, args=(said, random.uniform(0.02, 0.2), done), daemon=True).start()
+			try:
+				code = livewatch.Run(args, n, said.append)
+			except KeyboardInterrupt: # not out of the test: it would end pytest
+				pytest.fail("Ctrl-C ended campy-watch with a traceback (trial {})".format(trial))
+		finally:
+			done.set()
+			for w in writers:
+				w.Close()
+		assert code == 0 and said[-1] == "campy-watch: stopped (Ctrl-C).", said[-3:]
+		assert any(t.startswith("campy-watch: watching") for t in said), said
+		assert not lost, "a Ctrl-C was lost (trial {})".format(trial)
+		assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
