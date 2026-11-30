@@ -70,7 +70,7 @@ Both count only well triangulated animals (as the floor's levelling: 2
 cameras or more, reprojected within 10 px), so false 3D from a detection
 outside the cage in one camera does not paint them. The occupancy is drawn
 into the grid's picture, again once a second (about 3 ms); the trails each
-view (about 1.3 ms for 3 mice over 60 s on the ChronicRecord PC).
+view (about 1.3 ms for 3 mice over 60 s on the Dell Pro Max Slim FCS1250).
 
 With the trails on (t), the cameras' tiles have trails too, as LUC3D's node
 trails: each node's path over the last quarter second (--camera-trail-seconds;
@@ -151,7 +151,7 @@ told):
   on 2026-10-20's recordings a mouse's error crossed 20 px 100 to 180 times
   a minute, and the dimming blinked several times a second; the median
   crosses it 13 to 26 times a minute, dimmed as much of the time (within 3
-  points). On the ChronicRecord PC this all took 1.4 ms of each view's
+  points). On the Dell Pro Max Slim FCS1250 this all took 1.4 ms of each view's
   drawing (10.5 ms, from 9.1): 1.1 ms the warnings, the tiles' labels and
   the strip, the rest the dashes (2 of the 3 mice above 20 px most of the
   time); reading the rings' slots 0.4 ms, 20 times a second.

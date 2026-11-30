@@ -388,7 +388,7 @@ def test_the_labels_are_qts_text_over_the_view(qt, window):
 
 
 def test_the_health_badge_and_labels_are_qts_text_apart(qt, window):
-	# On small tiles (2026-10-21, the ChronicRecord PC over RDP), the tile's badge (camera 1 a frame ahead:
+	# On small tiles (2026-10-21, the Dell Pro Max Slim FCS1250 over RDP), the tile's badge (camera 1 a frame ahead:
 	# white on red) is Qt's text too, under the name line where Qt's font has no room for both at its
 	# height; nothing covers another, measured in Qt's font
 	win, viewer = window.win, window.viewer
