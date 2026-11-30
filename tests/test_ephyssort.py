@@ -548,22 +548,24 @@ DRIFTING = [(12, 190, 0.12, 0.35), (19, 45, 0.30, 0.15), (40, 180, 0.10, 0.50), 
 # and small ones beside them, under the threshold
 
 
-def DriftingRecording(seconds, up_um, after_s, n=96, rate_hz=14.0, noise_uv=8.0, seed=9):
+def DriftingRecording(seconds, up_um, after_s, n=96, rate_hz=14.0, noise_uv=8.0, seed=9, units=DRIFTING, geometry=None,
+		over_s=1.0):
 	"""Units whose footprints (from a point beside their channel's site) move up the probe by up_um, gradually over
-	the second after after_s: (int16 data, geometry, Kilosort's times, units)."""
+	the over_s seconds after after_s: (int16 data, geometry, Kilosort's times, units)."""
 	rng = np.random.default_rng(seed)
-	geometry = el.Geometry.Linear(n)
+	geometry = el.Geometry.Linear(n) if geometry is None else geometry
+	n = len(geometry.x)
 	T = int(seconds * RATE)
 	x = rng.normal(0, noise_uv, (T, n)).astype(np.float32)
 	times, clusters = [], []
-	for u, (ch, amp, width, bump) in enumerate(DRIFTING):
+	for u, (ch, amp, width, bump) in enumerate(units):
 		shape = Shape(width, bump)
 		at = 0
 		while True:
 			at += int(RATE * (0.004 + rng.exponential(1 / rate_hz)))
 			if at + 41 >= T:
 				break
-			moved = up_um * np.clip((at / RATE - after_s), 0, 1)
+			moved = up_um * np.clip((at / RATE - after_s) / over_s, 0, 1)
 			d = np.hypot(geometry.x - geometry.x[ch] - 6, geometry.z - geometry.z[ch] - 5 - moved)
 			x[at - 20:at + 41] += amp * shape[:, None] * np.exp(-d / 30.0).astype(np.float32)[None, :]
 			times.append(at)
@@ -672,3 +674,181 @@ def test_following_the_drift_gives_the_same_spikes_however_the_samples_come(drif
 		a, ra = Matched(out, source, 0, len(source.data), True)
 		b, rb = Matched(out, source, 0, len(source.data), False)
 		assert ra == rb and np.array_equal(a.sample, b.sample) and np.array_equal(a.unit, b.unit)
+
+
+@pytest.fixture(scope="module")
+def four_shanks(tmp_path_factory):
+	# A Neuropixels 2.0 four-shank probe (NP2013): 96 channels, channel i on shank i % 4 (as its .meta interleaves
+	# them), shanks 250 um apart; units on all four, some side by side on one shank, trained on its first 4 s
+	from test_ephystemplates import WriteBout
+	tmp = str(tmp_path_factory.mktemp("shanks"))
+	n, shanks = 96, 4
+	row = np.arange(n) // shanks
+	x_in = np.where(row % 2 == 0, 27.0, 59.0)
+	z = 15.0 * row
+	written = el.Geometry(x_in, z, np.arange(n) % shanks, np.ones(n, int)) # x within its shank, as the .meta has it
+	geometry = el.Geometry(x_in + 250.0 * (np.arange(n) % shanks), z, np.arange(n) % shanks, np.ones(n, int))
+	units = [(4 * 5 + s, 180, 0.12, 0.35, "good") for s in range(4)] + [(4 * 6 + s, 140, 0.30, 0.15, "good")
+		for s in range(4)] + [(4 * 15 + 1, 200, 0.10, 0.50, "good"), (4 * 16 + 2, 120, 0.20, 0.30, "good")]
+	rng = np.random.default_rng(3)
+	T = int(6 * RATE)
+	x = rng.normal(0, 8.0, (T, n)).astype(np.float32)
+	times, clusters = [], []
+	for u, (ch, amp, width, bump, _) in enumerate(units):
+		d = np.hypot(geometry.x - geometry.x[ch], geometry.z - geometry.z[ch])
+		spread = np.exp(-d / 35.0).astype(np.float32)
+		shape = Shape(width, bump)
+		at = 0
+		while True:
+			at += int(RATE * (0.004 + rng.exponential(1 / 12.0)))
+			if at + 41 >= T:
+				break
+			x[at - 20:at + 41] += amp * shape[:, None] * spread[None, :]
+			times.append(at)
+			clusters.append(u)
+	order = np.argsort(times)
+	times, clusters = np.array(times)[order], np.array(clusters)[order]
+	bin_path = WriteBout(tmp, 0, np.clip(np.round(x / UV), -32768, 32767).astype(np.int16), written, 0,
+		probe="imec0", shanks=shanks)
+	phy = os.path.join(tmp, "kilosort4")
+	global UNITS
+	saved, UNITS = UNITS, units # WritePhy's labels
+	try:
+		WritePhy(phy, geometry, times, clusters)
+	finally:
+		UNITS = saved
+	out = os.path.join(tmp, "templates.npz")
+	assert el.Main(["train", "--replay", bin_path, "--phy", phy, "--out", out, "--span", ":4"]) == 0
+	return tmp, bin_path, phy, out
+
+
+def test_a_multi_shank_probe_s_shanks_matched_apart_give_the_whole_probe_s_spikes(four_shanks):
+	# Each shank its own part (no unit's sites and no channel's whitening reach across), matched side by side in
+	# threads (the default) or one after another: the spikes the whole probe's matcher finds, in its order, to the
+	# last sample, unit, channel and neighbor
+	tmp, bin_path, phy, out = four_shanks
+	got = {}
+	for split in ("whole", "serial", "threads"):
+		sorter = es.MatchingSorter(out, split=split)
+		if split == "whole":
+			assert isinstance(sorter.matcher, es.TemplateMatcher) and sorter.parts == 1
+		else:
+			assert isinstance(sorter.matcher, es.ShankMatcher) and sorter.parts == 4
+			assert sorted(len(r) for _, r, _ in sorter.matcher.parts) == [2, 2, 3, 3] # each shank's units
+			assert [len(ch) for ch, _, _ in sorter.matcher.parts] == [24] * 4
+			assert (sorter.matcher.pool is not None) == (split == "threads")
+			assert "4 parts " + ("side by side" if split == "threads" else "one after another") in sorter.name
+		engine = el.Engine(el.ReplaySource(bin_path, speed=0, chunk_s=0.05), sorter=sorter, sort_thread=False)
+		engine.Start()
+		while engine.source.state != "ended":
+			engine.Step()
+		engine.Finish(timeout=60)
+		s = engine.live.spikes
+		got[split] = list(zip(s.sample.tolist(), s.unit.tolist(), s.channel.tolist(),
+			map(tuple, s.neighbors.tolist())))
+	# Spikes of two shanks at the same sample: in the whole probe's order (by the unit's row in the templates file),
+	# whatever the order of the shanks' matchers
+	shanks = es.MatchingSorter(out, split="serial").matcher
+	units = es.MatchingSorter(out, split="whole").units
+	(_, first, _), (_, second, _) = shanks.parts[:2]
+	earlier, later = units[first.max()], units[second.min()] # one shank's unit, and a unit in a row after it
+	merged = shanks.Merged([el.Spikes([100, 100], [0, 0], [-50, -50], [later, later]), el.Spikes([90, 100], [1, 1],
+		[-60, -60], [earlier, earlier])])
+	assert merged.sample.tolist() == [90, 100, 100, 100] and merged.unit.tolist() == [earlier, earlier, later, later]
+	assert sum(u >= 0 for _, u, _, _ in got["whole"]) > 300 # template spikes on all four shanks
+	assert len({c % 4 for _, u, c, _ in got["whole"] if u >= 0}) == 4
+	assert got["serial"] == got["whole"] and got["threads"] == got["whole"]
+	# Evaluated so: the summary says how the sorter matched (not only what was asked)
+	report = os.path.join(tmp, "evaluate.json")
+	for split, parts in (("serial", 4), ("whole", 1), ("threads", 4)):
+		assert el.Main(["evaluate", "--replay", bin_path, "--phy", phy, "--templates", out, "--span", "4:", "--match",
+			"learned", "--split", split, "--json", report]) == 0
+		with open(report) as f:
+			summary = json.load(f)
+		assert (summary["split"], summary["parts"]) == (split, parts)
+
+
+def test_a_single_shank_probe_is_matched_whole(sorted_recording):
+	tmp, bin_path, phy, times, clusters = sorted_recording
+	out = str(tmp / "templates_one_shank.npz")
+	assert el.Main(["train", "--replay", bin_path, "--phy", phy, "--out", out, "--span", ":5", "--no-learn"]) == 0
+	for split in es.SPLITS:
+		sorter = es.MatchingSorter(out, split=split)
+		assert isinstance(sorter.matcher, es.TemplateMatcher) and sorter.parts == 1 and "parts" not in sorter.name
+	with pytest.raises(el.EphysError, match="threads, serial, whole"):
+		es.MatchingSorter(out, split="shanks")
+
+
+def test_a_probe_s_parts_at_most_four_neighbors_put_together():
+	# Units far apart (a templates file without whitening): each its own set of channels, but at most PARTS_MOST
+	# parts, those next to each other put together (about as many units in each); channels no unit reaches, none
+	from types import SimpleNamespace
+	sites = np.array([[2, 3, -1], [3, 4, 2], [10, 11, 12], [20, 21, -1], [30, 31, 32], [40, 41, 42], [50, 51, 52],
+		[60, 61, 62]])
+	sorter = SimpleNamespace(noise=np.ones(70), sites=sites, peaks=sites[:, 0], whiten=None)
+	label, unit_part = es.Parts(sorter)
+	assert unit_part.tolist() == [0, 0, 1, 1, 2, 2, 3, 3] and label[[0, 5, 69]].tolist() == [-1, -1, -1]
+	assert label[[2, 3, 4, 10, 12, 21, 62]].tolist() == [0, 0, 0, 1, 1, 1, 3]
+	label, unit_part = es.Parts(sorter, most=8)
+	assert unit_part.tolist() == [0, 0, 1, 2, 3, 4, 5, 6]
+	# The whitening reaches across: one part
+	whiten = np.eye(70)
+	for a, b in ((4, 10), (12, 20), (21, 30), (32, 40), (42, 50), (52, 60)):
+		whiten[a, b] = whiten[b, a] = 0.1
+	label, unit_part = es.Parts(SimpleNamespace(noise=np.ones(70), sites=sites, peaks=sites[:, 0], whiten=whiten))
+	assert unit_part.tolist() == [0] * 8
+
+
+DRIFTING_SHANKS = [(4 * row + shank, amp, width, bump) for shank in range(4) for row, amp, width, bump in (
+	(6, 185, 0.12, 0.35), (7, 50, 0.30, 0.15), (16, 170, 0.10, 0.45))] # on each shank: a big unit, a small one
+# beside it, and another big one
+
+
+@pytest.fixture(scope="module")
+def drifting_shanks(tmp_path_factory):
+	# The units of a four-shank probe (as four_shanks: channel i on shank i % 4) moving 30 um up, from 8 s to 14 s
+	from test_ephystemplates import WriteBout
+	tmp = str(tmp_path_factory.mktemp("drift_shanks"))
+	n, shanks = 96, 4
+	row = np.arange(n) // shanks
+	x_in = np.where(row % 2 == 0, 27.0, 59.0)
+	written = el.Geometry(x_in, 15.0 * row, np.arange(n) % shanks, np.ones(n, int))
+	geometry = el.Geometry(x_in + 250.0 * (np.arange(n) % shanks), 15.0 * row, np.arange(n) % shanks, np.ones(n, int))
+	data, _, times, clusters = DriftingRecording(18.0, 30.0, 8.0, units=DRIFTING_SHANKS, geometry=geometry, over_s=6.0)
+	bin_path = WriteBout(tmp, 0, data, written, 0, probe="imec0", shanks=shanks)
+	phy = os.path.join(tmp, "kilosort4")
+	global UNITS
+	saved, UNITS = UNITS, [u + ("good",) for u in DRIFTING_SHANKS] # WritePhy's labels
+	try:
+		WritePhy(phy, geometry, times, clusters)
+	finally:
+		UNITS = saved
+	out = os.path.join(tmp, "templates.npz")
+	assert el.Main(["train", "--replay", bin_path, "--phy", phy, "--out", out, "--span", ":7"]) == 0
+	return tmp, bin_path, phy, out
+
+
+def test_a_multi_shank_probe_s_shanks_follow_the_drift_as_one(drifting_shanks, drift_often):
+	# Matched shank by shank (side by side, or one after another), the shanks' strong spikes measure one drift for the
+	# whole probe, and every shank's templates move with it: the whole probe's matcher's moves, and its spikes
+	tmp, bin_path, phy, out = drifting_shanks
+	source = el.ReplaySource(bin_path, speed=0)
+	runs, logs = {}, {}
+	for split in ("whole", "serial", "threads"):
+		sorter = es.MatchingSorter(out, split=split)
+		assert sorter.follows and isinstance(sorter.matcher, es.TemplateMatcher) == (split == "whole")
+		assert "following the drift" in sorter.name
+		spikes, _ = es.ReplayMatched(source.data, source.stream, 0, len(source.data), sorter, 0.1)
+		runs[split] = list(zip(spikes.sample.tolist(), spikes.unit.tolist(), spikes.channel.tolist()))
+		logs[split] = sorter.matcher.drift_log
+		if split != "whole":
+			assert sorter.parts == 4 and all(m.moved == sorter.matcher.moved for _, _, m in sorter.matcher.parts)
+	late = [v for at, _, v, _ in logs["whole"] if at >= 16 * RATE]
+	assert late and all(24.0 <= v <= 36.0 for v in late), logs["whole"] # the units' 30 um
+	assert logs["serial"] == logs["whole"] and logs["threads"] == logs["whole"]
+	assert sum(u >= 0 for _, u, _ in runs["whole"]) > 1000 and len({c % 4 for _, u, c in runs["whole"] if u >= 0}) == 4
+	assert runs["serial"] == runs["whole"] and runs["threads"] == runs["whole"]
+	# Each shank's units weigh their rates in training as the whole probe's do (PRIOR)
+	whole = es.MatchingSorter(out, split="whole").matcher
+	for _, r, m in es.MatchingSorter(out, split="serial").matcher.parts:
+		assert whole.prior[r].any() and np.array_equal(m.prior, whole.prior[r]) and m.prior_weight == whole.prior_weight
