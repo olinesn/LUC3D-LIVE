@@ -303,26 +303,41 @@ def test_reads_spikeglx_live_with_read_only_calls(tmp_path, monkeypatch, recordi
 	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
 	source = el.SpikeGLXSource(FAKE_SDK)
 	engine = el.Engine(source)
-	firsts = []
+	fetched = [] # when each read that brought samples asked SpikeGLX for them (the source's own clock for every_s)
+	caught_up = False
 	t0 = time.monotonic()
-	began = None # the second of reading counted from the first piece, not from the start: opening the stream and the
-	# filter's first piece took 0.3 s of it on a busy runner (GitHub's Python 3.9, 29 November 2026: 20,567 samples)
-	while time.monotonic() - t0 < 10.0 and (began is None or time.monotonic() - began < 1.0):
+	# A second of the live stream, timed from the first piece (opening the stream and the filter's first piece took
+	# 0.3 s of a second timed from the start: GitHub's Python 3.9, 29 November 2026, 20,567 samples), then on until a
+	# read finds no backlog. Each part has its own deadline. The 10 s for the first piece used to end the second of
+	# reading too: when opening took over 9 s on a busy computer, the test stopped after the first piece (1,520
+	# samples; 30 of 48 runs, 6 at a time beside 12 busy loops on a Mac, 29 November 2026). And with no read once the
+	# second was up, a test held up just before it would lose the samples since its last read. The reads after the
+	# second take what came meanwhile, up to max_s each
+	began = None
+	while not caught_up:
+		now = time.monotonic()
+		if began is None and now - t0 > 10.0 or began is not None and now - began > 10.0:
+			break
 		if engine.stream is None:
 			engine.Start()
 		piece_n = engine.Step()
 		if piece_n:
 			began = began or time.monotonic()
-			firsts.append(engine.expected - piece_n)
+			fetched.append(source.fetched_at)
+			caught_up = time.monotonic() - began >= 1.0 and piece_n < int(RATE * source.max_s)
 		time.sleep(0.02)
 	assert began is not None, "no piece read in 10 s"
+	assert caught_up, "still behind 10 s after the first piece"
 	source.Close()
 	assert engine.stream is not None and len(engine.stream.uv) == 32 and engine.stream.rate == 30000
 	assert np.allclose(engine.stream.uv, UV)
 	assert np.allclose(engine.stream.geometry.z, geometry.z[:32]) # from its geomMap, given in alphanumeric order
 	assert engine.stats["samples"] > 0.8 * RATE and engine.stats["gaps"] == 0 and source.skipped == 0
 	assert engine.stats["spikes"] > 0
-	assert engine.stats["reads"] <= 1.0 / 0.05 + 2 # at most a read every 50 ms, not one per 2 ms of samples
+	# At most a read every 50 ms (every_s), not one per 2 ms of samples: counted over the time the reads took, by the
+	# times the source itself spaces them by (when it asked SpikeGLX), so the bound is exact however long they took
+	assert engine.stats["reads"] == len(fetched)
+	assert engine.stats["reads"] <= (fetched[-1] - fetched[0]) / source.every_s + 2
 	# Only fetches: nothing set, started or stopped
 	calls = json.loads(state.read_text())["calls"]
 	assert set(calls) == {"fetch"}
