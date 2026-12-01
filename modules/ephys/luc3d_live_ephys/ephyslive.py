@@ -379,7 +379,7 @@ class SpikeGLXSource:
 class CameraFrames:
 	"""
 	Each spike's camera frame, live, on a rig whose camera pulses SpikeGLX
-	records beside the probe: the ChronicRecord rig, where the Pico's camera
+	records beside the probe: ChronicRecord's, where the Pico's camera
 	line is on the OneBox's XD0 (camera_bit 2; chronicrecord/README.md).
 
 	With each read of the probe it reads the OneBox's XD0 channel alone (read
