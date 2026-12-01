@@ -197,7 +197,7 @@ for a moment; the panel lists the last few (OpenCV's: the last). OpenCV's
 window reads Shift+1-9 as the characters they type on a US keyboard
 (!@#$%^&*(); Qt's reads the keys themselves on Windows.
 
-Qt's window (campy/liveviewqt.py; PyQt5, as campy's preview windows) shows
+Qt's window (luc3d_live/liveviewqt.py; PyQt5, as campy's preview windows) shows
 the same view beside a panel of Qt's own checkboxes, buttons and text, and
 draws the tiles' text (names, frames, labels) over the view in Qt's fonts,
 sharp at any size, where OpenCV's would be: the Viewer hands it over (Words)
@@ -3264,7 +3264,7 @@ def Run(args):
 	window = not args.no_window
 	if window and args.gui != "opencv":
 		try:
-			from campy import liveviewqt
+			from luc3d_live import liveviewqt
 		except ImportError as e:
 			if args.gui == "qt":
 				Say("--gui qt, but Qt cannot be loaded here: {}.".format(e))
@@ -3410,7 +3410,7 @@ def Direction(text):
 
 def ParseArgs(argv=None):
 	p = argparse.ArgumentParser(prog="campy-live-view", description="The cameras' live frames with campy-live's "
-		"results drawn on them (python -m pydoc campy.liveview says what it draws).",
+		"results drawn on them (python -m pydoc luc3d_live.liveview says what it draws).",
 		formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 	p.add_argument("--cameras", type=int, default=3, help="How many cameras, until campy-live says.")
 	p.add_argument("--name", default=livefeed.DEFAULT_NAME, help="campy's liveFeedName (campy-live's --name).")

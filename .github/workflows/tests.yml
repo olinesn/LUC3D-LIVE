@@ -1,0 +1,101 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      campy_ref:
+        description: "campy branch, tag or commit to test against (default: the CAMPY_REF variable, else dev)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # campy, which LUC3D-LIVE runs on: its dev branch unless the CAMPY_REF repository variable or the run says otherwise
+  CAMPY_REF: ${{ inputs.campy_ref || vars.CAMPY_REF || 'dev' }}
+
+jobs:
+  ruff:
+    # The checks that find bugs without running anything (ruff.toml): seconds, so it says at once what the slower
+    # test jobs would trip on
+    name: ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.17.6
+      - run: ruff check --output-format github .
+
+  pytest:
+    name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # As campy's: Ubuntu 24.04 (the EVO-X2's and the Jetson's), Python 3.12 (every rig's) and 3.13 (the
+        # computing cluster's inference copy), Windows (the Windows rigs), and ARM64 (a Jetson; the feed's fences)
+        os: [ubuntu-24.04]
+        python: ["3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python: "3.12"
+          - os: ubuntu-24.04-arm
+            python: "3.12"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out campy (${{ env.CAMPY_REF }})
+        uses: actions/checkout@v4
+        with:
+          repository: olinesn/campy
+          ref: ${{ env.CAMPY_REF }}
+          path: campy-src
+      - uses: actions/setup-python@v5
+        if: matrix.os != 'ubuntu-24.04-arm'
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            setup.py
+            campy-src/setup.py
+      - name: PyQt5 from Ubuntu (ARM)
+        # PyPI has no PyQt5 wheel for ARM Linux: Ubuntu's, for its own Python 3.12, in a venv that sees it (as on a
+        # Jetson, and as in campy's CI)
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt5 python3-venv
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Install campy, then LUC3D-LIVE
+        # campy from its checkout (-e): the tests use its tests folder's set-up and helpers (tests/conftest.py).
+        # sleap-io: campy-live-flag's tests; numba: the 3D step's and the spike sorter's compiled loops, both ways
+        run: |
+          python -m pip install -e ./campy-src
+          python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24 sleap-io numba
+          python -c "import campy, luc3d_live; print('campy', campy.__file__); print('luc3d_live', luc3d_live.__file__)"
+      - name: Test
+        # As campy's CI: 6 workers (4 on Windows, where clock-timed tests missed deadlines at 6), work stealing;
+        # the heavy tests (numba's spike sorting, OpenCV's cage pictures) after, apart; the viewer's 100 fps test alone
+        run: |
+          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
+      - name: Test (CPU-heavy, apart)
+        if: success() || failure()
+        run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
+      - name: Test (the viewer's 100 fps test, alone)
+        if: success() || failure()
+        run: python -m pytest -q -rs --durations=10 -m alone tests

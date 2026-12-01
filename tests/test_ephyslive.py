@@ -1,8 +1,8 @@
 """
-campy/ephyslive.py: live ephys from SpikeGLX. A synthetic Neuropixels 2.0
+luc3d_live/ephyslive.py: live ephys from SpikeGLX. A synthetic Neuropixels 2.0
 recording (noise, slow drifts, spikes planted at known samples and sites)
 through the filter and the detector, from arrays, from a saved .bin/.meta,
-and from a stand-in SpikeGLX (tests/fake_sglx).
+and from a stand-in SpikeGLX (campy's tests/fake_sglx).
 """
 
 import json, os, sys, time
@@ -10,10 +10,10 @@ import json, os, sys, time
 import numpy as np
 import pytest
 
-from campy import ephyslive as el
+from luc3d_live import ephyslive as el
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FAKE_SDK = os.path.join(HERE, "fake_sglx")
+FAKE_SDK = os.path.join(os.environ["CAMPY_TESTS"], "fake_sglx") # campy's stand-in SpikeGLX (tests/conftest.py)
 RATE = 30000.0
 UV = 0.62 / 8192 / 80 * 1e6 # uV per count: a Neuropixels 2.0 probe's
 

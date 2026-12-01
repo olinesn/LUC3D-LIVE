@@ -97,7 +97,7 @@ class Log:
 
 
 def Run(a, rest):
-	from campy import live
+	from luc3d_live import live
 	log = Log()
 	if a.forget and os.path.exists(a.clock_memory):
 		os.remove(a.clock_memory)

@@ -1,5 +1,5 @@
 """
-campy-watch (campy/livewatch.py): campy-live-view's checks (livehealth),
+campy-watch (luc3d_live/livewatch.py): campy-live-view's checks (livehealth),
 sent once they last. A camera a frame behind, for 10 s: critical; lost or
 late frames for 30 s: a warning; tracking with too few animals for most of
 3 minutes; campy-live stopping while the cameras record. And end to end:
@@ -16,7 +16,8 @@ import types
 
 import pytest
 
-from campy import livewatch, notify
+from luc3d_live import livewatch
+from campy import notify
 
 from test_emu import write_clip
 from test_notify import Service
@@ -182,7 +183,7 @@ def test_campy_live_started_again_resolves_its_end(monkeypatch):
 # ---------------------------------------------------------------------- end to end
 
 QUICK = """
-from campy import livewatch
+from luc3d_live import livewatch
 livewatch.OFFSET_HOLD_S = 1.0
 """
 

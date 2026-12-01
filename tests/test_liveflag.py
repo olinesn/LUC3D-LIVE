@@ -1,4 +1,4 @@
-"""campy-live-flag (campy/liveflag.py) on a made-up campy-live log with known mistakes.
+"""campy-live-flag (luc3d_live/liveflag.py) on a made-up campy-live log with known mistakes.
 
 Three cameras see 3 animals walking slow circles for 200 sets; campy-live's
 3D matched them perfectly, except where a mistake is planted:
@@ -19,7 +19,7 @@ import pytest
 
 from scipy.spatial.transform import Rotation
 
-from campy import live, liveflag
+from luc3d_live import live, liveflag
 import test_pose3d as scene3d
 
 CAMERAS = ["Camera0", "Camera1", "Camera2"]

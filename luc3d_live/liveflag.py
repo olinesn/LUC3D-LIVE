@@ -5,7 +5,7 @@ from this rig's own hard moments.
 
 	campy-live-flag ./campy-live_2026-10-22_15-46-09.npy --budget 25
 
-It reads campy-live's log after the recording (campy/live.py: <out>.npy, one
+It reads campy-live's log after the recording (luc3d_live/live.py: <out>.npy, one
 row per set, and <out>.json, its summary) and changes nothing in campy-live:
 what it needs is already in each row (the animals each camera found, their
 scores, and with --calibration which detection is which animal in each camera,
@@ -635,7 +635,7 @@ def Run(s):
 
 def Parser():
 	p = argparse.ArgumentParser(prog="campy-live-flag", description="Find the sets campy-live probably got "
-		"wrong, from its log, and pick a few varied ones to label (python -m pydoc campy.liveflag).",
+		"wrong, from its log, and pick a few varied ones to label (python -m pydoc luc3d_live.liveflag).",
 		formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 	p.add_argument("logs", nargs="+", help="campy-live logs (.npy; its .json summary next to it).")
 	p.add_argument("--out", default="", help="Folder for flags.csv, events.csv, sample.json (default: "

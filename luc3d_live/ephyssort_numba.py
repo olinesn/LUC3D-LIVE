@@ -1,5 +1,5 @@
 """
-campy/ephyssort.py's template matching, its busiest loop compiled with numba when numba is installed
+luc3d_live/ephyssort.py's template matching, its busiest loop compiled with numba when numba is installed
 (pip install numba, or campy[fast3d]): each pass's spikes, the highest first, each looked at again
 with those before it taken away, fitted alone or with other units' spikes at once, and taken away.
 ephyssort.py imports this only through ephyssort.StartFast, in a thread of its own, and uses it once

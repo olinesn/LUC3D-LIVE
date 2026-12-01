@@ -1,5 +1,5 @@
 """
-campy-live-view (campy/liveview.py) and the results it shows
+campy-live-view (luc3d_live/liveview.py) and the results it shows
 (campy/liveresults.py): each campy-live row is drawn on the frames it was made
 from, with each animal's 3D projected into the camera, in its identity's
 colour, and the camera's own 2D beside it. No window is opened: the views are
@@ -13,7 +13,8 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from campy import clock, live, livefeed, liveresults, liveview, pose3d
+from luc3d_live import live, liveview
+from campy import clock, livefeed, liveresults, pose3d
 
 import test_pose3d as scene3d
 from test_livefeed import name, rings, run_live, seeing # noqa: F401 (rings: a fixture)

@@ -1,5 +1,5 @@
 """
-campy-live-view's Qt window (campy/liveviewqt.py), on Qt's offscreen
+campy-live-view's Qt window (luc3d_live/liveviewqt.py), on Qt's offscreen
 platform: no window opens. The view in it is the Viewer's (tests/
 test_liveview.py checks what that draws); these check that the window shows
 it at its own size, and passes it the keys, the buttons and the mouse.
@@ -13,7 +13,8 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 pytest.importorskip("PyQt5")
 
-from campy import live, livefeed, liveresults, liveview
+from luc3d_live import live, liveview
+from campy import livefeed, liveresults
 
 import test_pose3d as scene3d
 from test_liveview import EDGES, bookmarks, like, mice, row_for, scaled, view_args
@@ -40,7 +41,7 @@ def qt():
 	before = os.environ.get("QT_QPA_PLATFORM")
 	os.environ["QT_QPA_PLATFORM"] = "offscreen"
 	from PyQt5 import QtCore, QtGui, QtTest, QtWidgets
-	from campy import liveviewqt
+	from luc3d_live import liveviewqt
 	app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 	yield types.SimpleNamespace(app=app, QtCore=QtCore, QtGui=QtGui, QtTest=QtTest, QtWidgets=QtWidgets,
 		liveviewqt=liveviewqt, Qt=QtCore.Qt)
@@ -316,9 +317,9 @@ def test_the_panel_warns_in_red_and_shows_the_tracking_strip(qt, window):
 def test_without_qt_the_window_is_opencvs(qt, monkeypatch, capsys):
 	# --gui auto without PyQt5: OpenCV's window. A headless OpenCV has none, and says so; an OpenCV with window
 	# support is made to answer as one, so no real window opens (on macOS one waited on the screen for a feed)
-	import campy
-	monkeypatch.setitem(sys.modules, "campy.liveviewqt", None)
-	monkeypatch.delattr(campy, "liveviewqt", raising=False)
+	import luc3d_live
+	monkeypatch.setitem(sys.modules, "luc3d_live.liveviewqt", None)
+	monkeypatch.delattr(luc3d_live, "liveviewqt", raising=False)
 	def Headless(*a, **k):
 		raise liveview.cv2.error("The function is not implemented (a headless OpenCV)")
 	monkeypatch.setattr(liveview.cv2, "namedWindow", Headless)

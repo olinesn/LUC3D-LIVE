@@ -1,0 +1,24 @@
+# ruff (https://docs.astral.sh/ruff/): only the checks that find bugs, no style, as in campy. Run `ruff check .`
+# from here; CI runs it too (.github/workflows/tests.yml).
+target-version = "py312"
+# These run in Kilosort 4's own environment too (python -m luc3d_live.ephystemplates, from campy-ephys templates),
+# whose Python is 3.11 on the Dell Pro Max Slim FCS1250: so ruff checks their syntax for 3.11
+per-file-target-version = { "luc3d_live/__init__.py" = "py311", "luc3d_live/ephystemplates.py" = "py311", "luc3d_live/ephyslive.py" = "py311" }
+
+[lint]
+select = [
+	"E9",   # syntax errors
+	"F63",  # comparisons that are always true or false (is with a literal, ...)
+	"F7",   # statements in the wrong place (return outside a function, break outside a loop, ...)
+	"F82",  # undefined names
+	"F811", # a name defined again before its first definition is used (a test defined twice never runs)
+	"F841", # a variable assigned and never read
+]
+
+[lint.per-file-ignores]
+# These import pytest fixtures from other test files (with "noqa: F401 (...: a fixture)") and take them as
+# arguments, which pyflakes calls a redefinition
+"tests/test_liveview.py" = ["F811"]
+"tests/test_liveview_color.py" = ["F811"]
+"tests/test_liveviewqt.py" = ["F811"]
+"tests/test_cagegrid_view.py" = ["F811"]

@@ -7,7 +7,8 @@ import types
 
 import pytest
 
-from campy import cpus, live
+from luc3d_live import live
+from campy import cpus
 
 
 @pytest.fixture

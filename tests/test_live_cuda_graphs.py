@@ -1,5 +1,5 @@
 """
-campy-live --cuda-graphs (campy/live.py: CUDAGraphed): a graph per count of
+campy-live --cuda-graphs (luc3d_live/live.py: CUDAGraphed): a graph per count of
 animals, all of a model's graphs in one memory pool. Needs a GPU (CUDA or
 ROCm); skipped without one.
 """
@@ -7,7 +7,7 @@ import gc
 
 import pytest
 
-from campy import live
+from luc3d_live import live
 
 torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():

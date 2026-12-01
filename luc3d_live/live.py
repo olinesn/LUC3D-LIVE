@@ -10,17 +10,20 @@ again. Sets that came while it was busy are skipped, and counted, never
 queued, so it is never further behind than one set.
 
 It runs in its own Python environment, the one with torch and sleap-nn: it
-imports only numpy and this package's livefeed, liveresults, frametimes, clock,
+imports only numpy and campy's livefeed, liveresults, frametimes, clock,
 children, manifest, defaults and runstats, which need nothing else, so campy's camera
-drivers need not be installed there. In that environment, either install
-campy without its dependencies
+drivers need not be installed there. In that environment, install campy
+without its dependencies, then LUC3D-LIVE
 
     pip install --no-deps -e <campy folder>
+    pip install --no-deps -e <LUC3D-LIVE folder>
     campy-live --cameras 3
 
-or run it from campy's folder:
+or run it from the two folders:
 
-    PYTHONPATH=<campy folder> python -m campy.live --cameras 3
+    PYTHONPATH=<LUC3D-LIVE folder><sep><campy folder> python -m luc3d_live.live --cameras 3
+
+(<sep>: ; on Windows, : elsewhere.)
 
 Start it before or after campy-acquire; it waits for the cameras' feeds, and
 ends when the recording does (or at Ctrl-C), with a summary. Best before: it
@@ -304,7 +307,7 @@ with --fast-upsample and no engine); it is for the networks run in torch.
 
 With --results-feed on (the default), each row also goes into shared memory,
 campy-live-results (campy/liveresults.py), as it is logged: campy-live-view
-(campy/liveview.py) shows them on the cameras' frames.
+(luc3d_live/liveview.py) shows them on the cameras' frames.
 
 Latency, from a frame reaching the computer to its keypoints, is done_ns
 minus host_ns, both on campy's host clock (campy/clock.py), one clock in
@@ -3707,7 +3710,7 @@ def Parser():
 	p.add_argument("--cameras", type=int, default=3, help="How many cameras: rings <name>-0 to <name>-<cameras - 1>.")
 	p.add_argument("--name", default=livefeed.DEFAULT_NAME, help="campy's liveFeedName.")
 	p.add_argument("--rings", default="", help="Or the rings' names, comma-separated, in camera order.")
-	p.add_argument("--model", default="random", choices=sorted(MODELS), help="See campy-live's help (python -m pydoc campy.live).")
+	p.add_argument("--model", default="random", choices=sorted(MODELS), help="See campy-live's help (python -m pydoc luc3d_live.live).")
 	p.add_argument("--frame-shape", default="1024x1280x1", help="The frames' height x width x channels the model \
 		is made and warmed up for before the feed comes; a feed of another size has it made again.")
 	p.add_argument("--centroid", default="", help="--model sleap: the trained centroid model's folder.")

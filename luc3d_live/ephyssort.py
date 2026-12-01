@@ -1,5 +1,5 @@
 """
-A live sorter for campy/ephyslive.py, trained on a Kilosort 4 sort of a
+A live sorter for luc3d_live/ephyslive.py, trained on a Kilosort 4 sort of a
 recording of the same probe (its phy folder: as Kilosort left it, or
 curated in phy).
 
@@ -40,7 +40,7 @@ import os, threading, time
 
 import numpy as np
 
-from campy import ephyslive as el
+from luc3d_live import ephyslive as el
 
 LABELS = ("good", "mua") # the units kept by default (phy's or Kilosort's label): mua units' templates take their own
 # spikes, which good units' would otherwise take (on Kilosort's sample: 8% of the spikes of no good unit given one,
@@ -189,7 +189,7 @@ def Distance(wave, nb, template, sites, noise):
 
 
 class TemplateSorter:
-	"""campy/ephyslive.py's sorter, from a file campy-ephys train made: see the module's notes."""
+	"""luc3d_live/ephyslive.py's sorter, from a file campy-ephys train made: see the module's notes."""
 	name = "Kilosort 4 templates"
 
 	def __init__(self, path):
@@ -357,7 +357,7 @@ _FAST_LOCK = threading.Lock()
 
 
 def StartFast():
-	"""Starts loading numba's compiled loop (campy/ephyssort_numba.py) in a thread of its own, once, and returns at
+	"""Starts loading numba's compiled loop (luc3d_live/ephyssort_numba.py) in a thread of its own, once, and returns at
 	once: compiling it takes seconds the first time (numba keeps it after). CAMPY_NUMBA=0 in the environment: not at
 	all."""
 	with _FAST_LOCK:
@@ -375,7 +375,7 @@ def _LoadFast():
 	t0 = time.perf_counter()
 	try:
 		import importlib
-		module = importlib.import_module("campy.ephyssort_numba")
+		module = importlib.import_module("luc3d_live.ephyssort_numba")
 		module.WarmUp()
 	except ImportError as e:
 		_FAST.update(state="missing", error=str(e))
@@ -387,7 +387,7 @@ def _LoadFast():
 
 
 def Fast(wait=False):
-	"""numba's compiled loop (the campy.ephyssort_numba module) once loaded, else None. wait: start loading it if it
+	"""numba's compiled loop (the luc3d_live.ephyssort_numba module) once loaded, else None. wait: start loading it if it
 	hasn't started, and wait for it."""
 	if wait:
 		StartFast()
@@ -493,7 +493,7 @@ class TemplateMatcher:
 	def __init__(self, sorter, z=None, components=COMPONENTS, threads=1, fast=True, prior=None, shapes=None):
 		"""z: every unit's threshold; None: each unit's learned in training (sorter.match_z), else Z_THRESHOLD.
 		threads: the scores are worked out in this many threads, each for its share of the units (the same scores).
-		fast: judge with numba's compiled loop once it is loaded (campy/ephyssort_numba.py; the same spikes).
+		fast: judge with numba's compiled loop once it is loaded (luc3d_live/ephyssort_numba.py; the same spikes).
 		prior: the weight of each unit's rate in training when units near each other compete for a spike (PRIOR if
 		None; 0: the best fit alone). shapes: the shared shapes in time to use ([61, K]; ShankMatcher gives each part
 		the whole probe's), else worked out from these units' templates."""

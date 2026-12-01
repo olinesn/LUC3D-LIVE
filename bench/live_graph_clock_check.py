@@ -3,12 +3,12 @@
 
 campy-live --cuda-graphs records a graph for each new count of crops (mice),
 and --hold-gpu-clock keeps GPU blocks spinning on streams of their own
-(campy/live.py: CUDAGraphed, GpuClock). torch.cuda.Stream() hands out a pool
+(luc3d_live/live.py: CUDAGraphed, GpuClock). torch.cuda.Stream() hands out a pool
 of 32 streams per priority in turn, so streams made per recording and per
 GpuClock.Start came round to the same one: a spinner then spun on the stream
 a graph was being recorded on, its event sync failed
 (CUDA_ERROR_CAPTURED_EVENT) and the recording with it
-(cudaErrorStreamCaptureInvalidated). campy/live.py's FixedStream now makes
+(cudaErrorStreamCaptureInvalidated). luc3d_live/live.py's FixedStream now makes
 each of those streams once.
 
 This builds campy-live's random-weights model with --cuda-graphs, as
@@ -27,7 +27,8 @@ Needs an NVIDIA GPU (cuda) and sleap-nn. Exit status 0: passed.
 """
 import argparse, json, sys, threading, time
 
-from campy import live, strictjson
+from luc3d_live import live
+from campy import strictjson
 
 p = argparse.ArgumentParser()
 p.add_argument("--frames", type=int, default=3, help="Cameras: frames per set.")

@@ -3,7 +3,7 @@ campy-live-view's window in Qt (PyQt5), as campy's preview windows
 (campy/display.py): the view beside a panel of Qt's own checkboxes, buttons
 and text.
 
-The view is what campy/liveview.py's Viewer draws (the cameras' tiles and the
+The view is what luc3d_live/liveview.py's Viewer draws (the cameras' tiles and the
 3D tile, from one row of campy-live's results), drawn at the size of the
 widget showing it, one pixel for one, and shown as it is: Qt only shows it,
 and passes the mouse and the keys to the Viewer. Its text (the tiles' names
@@ -39,8 +39,8 @@ import os, signal, sys, time, traceback
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from campy import liveview
-from campy.liveview import Say
+from luc3d_live import liveview
+from luc3d_live.liveview import Say
 
 Qt = QtCore.Qt
 PANEL_WIDTH = 330 # px, the panel beside the view
