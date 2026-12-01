@@ -15,7 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  # One run per branch and campy ref: a run against another campy ref doesn't cancel this one
+  group: tests-${{ github.ref }}-${{ inputs.campy_ref || vars.CAMPY_REF || 'dev' }}
   cancel-in-progress: true
 
 env:
