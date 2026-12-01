@@ -1,9 +1,10 @@
 # ruff (https://docs.astral.sh/ruff/): only the checks that find bugs, no style, as in campy. Run `ruff check .`
 # from here; CI runs it too (.github/workflows/tests.yml).
 target-version = "py312"
-# These run in Kilosort 4's own environment too (python -m luc3d_live.ephystemplates, from campy-ephys templates),
+# These run in Kilosort 4's own environment too (python -m luc3d_live_ephys.ephystemplates, from campy-ephys templates),
 # whose Python is 3.11 on the Dell Pro Max Slim FCS1250: so ruff checks their syntax for 3.11
-per-file-target-version = { "luc3d_live/__init__.py" = "py311", "luc3d_live/ephystemplates.py" = "py311", "luc3d_live/ephyslive.py" = "py311" }
+# The contract package too: a module may run in an older environment of its own
+per-file-target-version = { "modules/ephys/luc3d_live_ephys/__init__.py" = "py311", "modules/ephys/luc3d_live_ephys/ephystemplates.py" = "py311", "modules/ephys/luc3d_live_ephys/ephyslive.py" = "py311", "packages/feeds/luc3d_feeds/*.py" = "py311" }
 
 [lint]
 select = [

@@ -72,6 +72,8 @@ jobs:
           cache: pip
           cache-dependency-path: |
             setup.py
+            packages/feeds/setup.py
+            modules/*/setup.py
             campy-src/setup.py
       - name: PyQt5 from Ubuntu (ARM)
         # PyPI has no PyQt5 wheel for ARM Linux: Ubuntu's, for its own Python 3.12, in a venv that sees it (as on a
@@ -82,13 +84,16 @@ jobs:
           sudo apt-get install -y python3-pyqt5 python3-venv
           python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: Install campy, then LUC3D-LIVE
-        # campy from its checkout (-e): the tests use its tests folder's set-up and helpers (tests/conftest.py).
-        # sleap-io: campy-live-flag's tests; numba: the 3D step's and the spike sorter's compiled loops, both ways
+      - name: Install the contract, campy, then LUC3D-LIVE's core and modules
+        # The contract package first: campy needs it (and it isn't on PyPI). campy from its checkout (-e): the tests
+        # use its tests folder's set-up and helpers (tests/conftest.py). sleap-io: campy-live-flag's tests; numba: the
+        # 3D step's and the spike sorter's compiled loops, both ways
         run: |
+          python -m pip install -e ./packages/feeds
           python -m pip install -e ./campy-src
-          python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24 sleap-io numba
-          python -c "import campy, luc3d_live; print('campy', campy.__file__); print('luc3d_live', luc3d_live.__file__)"
+          python -m pip install -e . -e ./modules/pose -e ./modules/ephys pytest pytest-xdist hypothesis==6.170.24 sleap-io numba
+          python -c "import campy, luc3d_feeds, luc3d_live, luc3d_live_pose, luc3d_live_ephys as e; print('campy', campy.__file__); print('luc3d_feeds', luc3d_feeds.__file__, luc3d_feeds.CONTRACT_VERSION)"
+          luc3d-live modules
       - name: Test
         # As campy's CI: 6 workers (4 on Windows, where clock-timed tests missed deadlines at 6), work stealing;
         # the heavy tests (numba's spike sorting, OpenCV's cage pictures) after, apart; the viewer's 100 fps test alone

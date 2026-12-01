@@ -1,5 +1,5 @@
 """
-luc3d_live/ephyssort.py: the live sorter from a Kilosort sort. Synthetic units
+luc3d_live_ephys/ephyssort.py: the live sorter from a Kilosort sort. Synthetic units
 (some on nearly the same sites, told apart by their shapes or footprints),
 a phy folder as Kilosort writes one (their spike times and labels), trained
 on the first seconds replayed as live and evaluated on the rest.
@@ -10,7 +10,7 @@ import json, os
 import numpy as np
 import pytest
 
-from luc3d_live import ephyslive as el, ephyssort as es
+from luc3d_live_ephys import ephyslive as el, ephyssort as es
 from test_ephyslive import RATE, UV, WriteBin
 
 # CPU-heavy (numba's spike sorting and template matching: 54% of the whole suite's CPU time): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
@@ -222,7 +222,7 @@ def test_serve_sorts_with_the_templates_and_says_its_units(sorted_recording):
 	out = str(tmp / "templates_serve.npz")
 	assert el.Main(["train", "--replay", bin_path, "--phy", phy, "--out", out, "--span", ":5"]) == 0
 	env = dict(os.environ, CAMPY_EPHYS_KEY="k3y", PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(el.__file__))))
-	proc = subprocess.Popen([sys.executable, "-m", "luc3d_live.ephyslive", "serve", "--replay", bin_path, "--speed", "4",
+	proc = subprocess.Popen([sys.executable, "-m", "luc3d_live_ephys.ephyslive", "serve", "--replay", bin_path, "--speed", "4",
 		"--templates", out, "--idle-s", "20", "--parent", str(os.getpid())], env=env, stdout=subprocess.PIPE, text=True)
 	try:
 		port = int(proc.stdout.readline().split()[1])
@@ -244,7 +244,7 @@ def test_serve_sorts_with_the_templates_and_says_its_units(sorted_recording):
 		proc.wait(timeout=10)
 	# --match learned (the panel's spikeglx.match): the templates matched too, in the matcher's thread, and the
 	# health says how it keeps up
-	proc = subprocess.Popen([sys.executable, "-m", "luc3d_live.ephyslive", "serve", "--replay", bin_path, "--speed", "1",
+	proc = subprocess.Popen([sys.executable, "-m", "luc3d_live_ephys.ephyslive", "serve", "--replay", bin_path, "--speed", "1",
 		"--templates", out, "--match", "learned", "--idle-s", "20", "--parent", str(os.getpid())], env=env,
 		stdout=subprocess.PIPE, text=True)
 	try:
@@ -487,7 +487,7 @@ def test_three_units_at_once_on_shared_sites_are_all_found(tmp_path):
 			assert np.array_equal(a.sample, b.sample) and np.array_equal(a.unit, b.unit)
 
 
-# numba's compiled loop (luc3d_live/ephyssort_numba.py, when numba is installed): the same as numpy's, to the last bit
+# numba's compiled loop (luc3d_live_ephys/ephyssort_numba.py, when numba is installed): the same as numpy's, to the last bit
 
 def Matched(path, source, start, end, fast, z=None):
 	"""The matching sorter's spikes over samples [start, end), with numba's loop or numpy's, and each template spike's
@@ -535,7 +535,7 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch, sorted_recording):
 	monkeypatch.setattr(es, "_FAST", dict(idle))
 	monkeypatch.delenv("CAMPY_NUMBA")
 	monkeypatch.setitem(sys.modules, "numba", None)
-	monkeypatch.delitem(sys.modules, "luc3d_live.ephyssort_numba", raising=False)
+	monkeypatch.delitem(sys.modules, "luc3d_live_ephys.ephyssort_numba", raising=False)
 	got, _ = Matched(out, source, 0, int(3 * RATE), True, 7)
 	assert es.Fast(wait=True) is None and es.FastStatus()["state"] == "missing"
 	assert np.array_equal(got.sample, want.sample) and np.array_equal(got.unit, want.unit)

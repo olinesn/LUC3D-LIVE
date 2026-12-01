@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from luc3d_live import live
+from luc3d_live_pose import live
 from campy import cpus
 
 

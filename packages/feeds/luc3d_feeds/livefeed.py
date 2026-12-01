@@ -19,7 +19,7 @@ frames one lower than the others; readers can tell from the host times
 
 This module needs only numpy and Python's standard library, so a program in
 another environment (one with torch and sleap-nn, but no camera drivers) can
-read the feed: python -m campy.live, or with campy's folder on PYTHONPATH.
+read the feed: python -m luc3d_live_pose.live, or with campy's folder on PYTHONPATH.
 
 Layout
 ------
@@ -55,7 +55,7 @@ All numbers little-endian. One ring holds a header and `slots` slots:
                       "parent_pid": campy-acquire's}, or empty (from
                       campy before it said so; the pids from campy after
                       October 2026).
-                      Other rings: what the ring holds (campy/liveresults.py)
+                      Other rings: what the ring holds (luc3d_feeds/liveresults.py)
 
 The magic is written last, after every other header field (and a release
 fence): a ring whose magic is there has its whole header. A ring being made
@@ -72,7 +72,7 @@ slot n % slots:
   8       int64       end: the frame number, written after the frame and the fields below
   16      int64       frame number
   24      int64       host time: as campy got the frame (as in hosttimes.npy:
-                      campy/clock.py's HostNs, the same clock in every
+                      luc3d_feeds/clock.py's HostNs, the same clock in every
                       process)
   32      float64     camera timestamp, seconds (the camera's clock)
   40      int64       written: time.perf_counter_ns() once the frame was copied
@@ -107,7 +107,7 @@ import ctypes, ctypes.util, json, os, platform, sys, threading, time
 import numpy as np
 from multiprocessing import shared_memory
 
-from campy import strictjson
+from luc3d_feeds import strictjson
 
 MAGIC = b"CAMPYLV1"
 VERSION = 1
@@ -541,7 +541,7 @@ class RingReader:
 		frame numbers, host times, camera timestamps and written times (each an
 		array, oldest frame first). A few microseconds: campy-live-view reads
 		them about 20 times a second, to tell how each camera keeps up
-		(campy/livehealth.py).
+		(luc3d_feeds/livehealth.py).
 		"""
 		ring = self.ring
 		end = ring.slotFields[:, END].copy()

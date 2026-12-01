@@ -1,5 +1,5 @@
 """
-The campy-session panel's Live ephys section: campy-ephys serve (luc3d_live/ephyslive.py) in a process of its
+The campy-session panel's Live ephys section: campy-ephys serve (luc3d_live_ephys/ephyslive.py) in a process of its
 own, reading a stand-in SpikeGLX. Moved from campy's tests/test_panel.py.
 """
 

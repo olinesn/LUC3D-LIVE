@@ -12,8 +12,8 @@ waits for them, and stays open from one recording to the next (with
 environment (numpy, scipy and OpenCV; PyQt5 for Qt's window, else OpenCV's,
 --gui), as a program of its own, at a lower
 priority (--priority): it reads campy-acquire's frames (campy-live-0, ...;
-campy/livefeed.py) and campy-live's results (campy-live-results;
-campy/liveresults.py) from shared memory, and neither of them waits for it.
+luc3d_feeds/livefeed.py) and campy-live's results (campy-live-results;
+luc3d_feeds/liveresults.py) from shared memory, and neither of them waits for it.
 It is campy's only window on the cameras: campy-acquire run by itself opens
 one, for every camera, at displayFrameRate (campy/acquireview.py), and
 campy-session its own. A colour camera's raw Bayer frames are demosaiced by
@@ -123,7 +123,7 @@ of the panel ("Camera names swapped? ..."), since their 3D is wrong.
 
 Is the rig all right, and the tracking?
 ---------------------------------------
-So that a problem shows at a glance (campy/livehealth.py says how each is
+So that a problem shows at a glance (luc3d_feeds/livehealth.py says how each is
 told):
 - Each camera's tile says its frames a second at its top right, in green, or
   in red what is wrong, with a red frame round the tile: behind the other
@@ -218,7 +218,8 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from campy import clock, cpus, livefeed, livehealth, liveresults, strictjson
+from campy import cpus
+from luc3d_feeds import clock, livefeed, livehealth, liveresults, strictjson
 from campy.bookmarks import BOOKMARKS, RECENT, Bookmarks, Existing, MarkText # moved there: campy-session's panel writes them too
 
 TITLE = "campy-live view"
@@ -2276,7 +2277,7 @@ class Viewer:
 					if self.tracking is not None:
 						self.tracking.Add(row)
 					# perf_counter is one clock in every process, the frames' written times' too (host
-					# times are on campy/clock.py's clock, not always this one: not compared with it)
+					# times are on luc3d_feeds/clock.py's clock, not always this one: not compared with it)
 					self.lastSeen = (seen - int(np.max(row["written_ns"]))) / 1e6
 					self.resultMs.append(self.lastSeen)
 					frames = self.Read(int(row["frame"]), row)

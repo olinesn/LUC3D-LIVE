@@ -7,7 +7,7 @@ No GPU needed: torch is a stand-in.
 """
 import types
 
-from luc3d_live import live
+from luc3d_live_pose import live
 
 
 def fake_torch(hip, integrated):

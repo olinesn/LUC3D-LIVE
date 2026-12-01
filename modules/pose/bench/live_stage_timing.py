@@ -92,8 +92,8 @@ import argparse, json, os, sys, time, atexit
 
 import numpy as np
 
-from luc3d_live import live
-from campy import strictjson
+from luc3d_live_pose import live
+from luc3d_feeds import strictjson
 
 ORDER = ["read", "upload", "cen_pre", "cen_norm", "cen_copyin", "cen_fwd", "cen_net", "cen_peaks", "sizematch", "crop",
 	"ins_pre", "ins_norm", "ins_copyin", "ins_fwd", "ins_net", "ins_peaks", "between", "replay",

@@ -1,11 +1,11 @@
 """
 campy-live-view's checks of the rig and of the tracking, as campy records:
-what campy-live-view (campy/liveview.py) warns of, in red, and draws in its
-tracking strip. Like campy/livefeed.py, it needs only numpy.
+what campy-live-view (luc3d_live/liveview.py) warns of, in red, and draws in its
+tracking strip. Like luc3d_feeds/livefeed.py, it needs only numpy.
 
 The rig (Rig)
 -------------
-Each camera's ring (campy/livefeed.py) holds its newest frames (8: 0.27 s at
+Each camera's ring (luc3d_feeds/livefeed.py) holds its newest frames (8: 0.27 s at
 30 fps), each with its frame number, when campy got it (host time), the
 camera's timestamp, and when it was in shared memory (written time). The view
 reads every slot's fields, not the frames (microseconds), about 20 times a

@@ -1,14 +1,14 @@
 """
 campy-live's results as it makes them, in shared memory, for a program that
-shows them as campy records (campy-live-view, campy/liveview.py).
+shows them as campy records (campy-live-view, luc3d_live/liveview.py).
 
-campy-live logs one row per set of frames (campy/live.py says the fields);
+campy-live logs one row per set of frames (luc3d_live_pose/live.py says the fields);
 with --results-feed on (the default) it also puts each row in a ring of
 shared memory of its own, "<name>-results" (campy-live-results). Writing a
 row is one copy of a few kB (3 cameras, 3 animals, 12 nodes: 3 kB), and never
 waits for a reader, as campy never waits for the readers of its frames.
 
-The ring is a live feed ring (campy/livefeed.py: the same header, slots and
+The ring is a live feed ring (luc3d_feeds/livefeed.py: the same header, slots and
 check that a slot was read whole) whose frames are rows: each slot holds one
 row's bytes, as a 1 x <row bytes> x 1 frame of uint8, numbered 1, 2, ... in
 the order campy-live made the rows. Which camera frames a row was made from
@@ -34,7 +34,7 @@ import json
 
 import numpy as np
 
-from campy import livefeed, strictjson
+from luc3d_feeds import livefeed, strictjson
 
 KIND, VERSION = "campy-live results", 1
 DEFAULT_SLOTS = 64 # 2 s of rows at 30 sets a second

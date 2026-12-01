@@ -19,7 +19,8 @@ import pytest
 
 from scipy.spatial.transform import Rotation
 
-from luc3d_live import live, liveflag
+from luc3d_live import liveflag
+from luc3d_live_pose import live
 import test_pose3d as scene3d
 
 CAMERAS = ["Camera0", "Camera1", "Camera2"]

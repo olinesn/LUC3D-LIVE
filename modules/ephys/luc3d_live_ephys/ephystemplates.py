@@ -8,7 +8,7 @@ Pico's gate: <run>_g0_t0, _t1, ...), and Kilosort and the trainer take one.
   campy-ephys templates --session <recording folder> --out <folder> --kilosort-python <its python>
 
 Sort() runs in Kilosort's environment, whose Python can be older than campy's
-(3.11 on the rig): this file, luc3d_live/ephyslive.py and campy/__init__.py stay
+(3.11 on the rig): this file, luc3d_live_ephys/ephyslive.py and campy/__init__.py stay
 written for 3.11 (ruff.toml checks it).
 
 Each step is skipped when its output is already there, so a run that stopped
@@ -22,7 +22,7 @@ import csv, glob, os, re, shutil, subprocess, sys, time
 
 import numpy as np
 
-from luc3d_live import ephyslive as el
+from luc3d_live_ephys import ephyslive as el
 
 MINUTES = 20.0 # of the session joined for Kilosort, from its first bout
 TRAIN_S = 240.0 # the training span: the joined file's last seconds (the newest, nearest the sessions that follow)
@@ -147,7 +147,7 @@ def Kilosort(bin_path, out, python, say=print):
 	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 	env = dict(os.environ, PYTHONPATH=os.pathsep.join([here] + [v for v in [os.environ.get("PYTHONPATH")] if v]))
 	kwargs = {"creationflags": 0x00004000} if sys.platform == "win32" else {} # BELOW_NORMAL_PRIORITY_CLASS
-	cmd = [python, "-m", "luc3d_live.ephystemplates", bin_path, out]
+	cmd = [python, "-m", "luc3d_live_ephys.ephystemplates", bin_path, out]
 	say("Kilosort 4: {}".format(" ".join(cmd)))
 	t0 = time.monotonic()
 	proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kwargs)
@@ -161,7 +161,7 @@ def Kilosort(bin_path, out, python, say=print):
 def Templates(session, out, python, probe=None, minutes=MINUTES, span=None, labels=None, say=print):
 	"""The whole of it: Bouts, Join, Kilosort, then campy-ephys train. Writes in out: <probe>.joined.ap.bin (+
 	.meta, .bouts.csv), kilosort4/, templates.npz, templates.json (what it did). Returns templates.npz's path."""
-	from luc3d_live import ephyssort
+	from luc3d_live_ephys import ephyssort
 	os.makedirs(out, exist_ok=True)
 	t0 = time.monotonic()
 	bouts = Bouts(session, probe, say)
@@ -186,7 +186,7 @@ def Templates(session, out, python, probe=None, minutes=MINUTES, span=None, labe
 	record = {"session": os.path.abspath(session), "probe": bouts[0].probe, "bouts": len(bouts),
 		"joined": joined, "joined_s": round(length, 3), "kilosort": ks, "templates": npz, "span": span,
 		"minutes": round((time.monotonic() - t0) / 60.0, 1), "train": summary}
-	from campy import strictjson
+	from luc3d_feeds import strictjson
 	with open(os.path.join(out, "templates.json"), "w") as f:
 		strictjson.dump(record, f, indent=1)
 	say("Templates: {}\nFor the panel's config:\n  spikeglx:\n    templates: {}\n    match: learned".format(npz,
@@ -194,5 +194,5 @@ def Templates(session, out, python, probe=None, minutes=MINUTES, span=None, labe
 	return npz
 
 
-if __name__ == "__main__": # Kilosort's environment: python -m luc3d_live.ephystemplates <bin> <out>
+if __name__ == "__main__": # Kilosort's environment: python -m luc3d_live_ephys.ephystemplates <bin> <out>
 	Sort(sys.argv[1], sys.argv[2])

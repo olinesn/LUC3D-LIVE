@@ -14,7 +14,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from luc3d_live import liveview
-from campy import livefeed
+from luc3d_feeds import livefeed
 from test_livefeed import name, rings # noqa: F401 (rings: a fixture)
 
 RED, GREEN, BLUE = 200, 100, 30 # the scene's colour, as R, G, B
