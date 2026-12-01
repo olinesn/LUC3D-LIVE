@@ -37,13 +37,13 @@ import argparse, glob, os, sys, threading, time, atexit
 
 import numpy as np
 
-from campy import strictjson
-from campy.clock import HostNs
+from luc3d_feeds import strictjson
+from luc3d_feeds.clock import HostNs
 
 
 def Replay(a):
 	import cv2
-	from campy import livefeed
+	from luc3d_feeds import livefeed
 	cams = sorted(d for d in glob.glob(os.path.join(a.folder, "Camera*")) if os.path.isdir(d))
 	paths = [sorted(glob.glob(os.path.join(d, "*.mp4")))[0] for d in cams]
 	names = [os.path.basename(d) for d in cams]
@@ -97,7 +97,7 @@ class Log:
 
 
 def Run(a, rest):
-	from luc3d_live import live
+	from luc3d_live_pose import live
 	log = Log()
 	if a.forget and os.path.exists(a.clock_memory):
 		os.remove(a.clock_memory)

@@ -9,7 +9,7 @@ ahead or behind: its frames of the same number are of other trigger pulses,
 and campy-live pairs them by host time instead), frames a camera lost before campy got them, a camera
 slower than the others, and the tracking itself. campy-watch reads what
 campy-live-view reads, read-only, with campy-live-view's own checks
-(campy/livehealth.py), and sends them when they last:
+(luc3d_feeds/livehealth.py), and sends them when they last:
 
   misaligned       a camera a frame or more ahead or behind the others for
                    OFFSET_HOLD_S (10 s): a warning (campy-live re-pairs its
@@ -48,7 +48,8 @@ recording, it watches on to its end).
 
 import argparse, collections, json, os, sys, time
 
-from campy import children, ctrlc, livefeed, livehealth, liveresults, notify, stopfile, strictjson
+from campy import children, ctrlc, notify, stopfile
+from luc3d_feeds import livefeed, livehealth, liveresults, strictjson
 
 OFFSET_HOLD_S = 10.0
 COUNTS_HOLD_S = 30.0

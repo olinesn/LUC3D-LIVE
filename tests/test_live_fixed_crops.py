@@ -1,5 +1,5 @@
 """
-campy-live --fixed-crops (luc3d_live/live.py: FixedCrops): every frame gives
+campy-live --fixed-crops (luc3d_live_pose/live.py: FixedCrops): every frame gives
 --max-instances crops, the missing animals' padded, with peak finding of
 fixed shapes, so the results must be sleap-nn's own TopDownLayer's: the same
 animals found, in the same order, the same keypoints. On the CPU and, with a
@@ -8,7 +8,7 @@ GPU (CUDA or ROCm), also recorded as one CUDA graph. Needs torch and sleap-nn.
 import numpy as np
 import pytest
 
-from luc3d_live import live
+from luc3d_live_pose import live
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("sleap_nn")

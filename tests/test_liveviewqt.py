@@ -13,8 +13,9 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 pytest.importorskip("PyQt5")
 
-from luc3d_live import live, liveview
-from campy import livefeed, liveresults
+from luc3d_live import liveview
+from luc3d_live_pose import live
+from luc3d_feeds import livefeed, liveresults
 
 import test_pose3d as scene3d
 from test_liveview import EDGES, bookmarks, like, mice, row_for, scaled, view_args

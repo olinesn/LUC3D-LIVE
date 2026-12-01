@@ -38,7 +38,8 @@ import argparse, itertools, json, math, sys, time, warnings
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from campy import pose3d, strictjson
+from campy import pose3d
+from luc3d_feeds import strictjson
 
 
 def BestGroupings(kp, scores, cams, animals, min_score):

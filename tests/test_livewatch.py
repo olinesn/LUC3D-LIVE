@@ -247,7 +247,7 @@ def test_a_camera_unplugged_is_not_the_recordings_end(monkeypatch):
 	# and stop watching every camera. Now it watches the others on, until every feed has ended
 	import threading, time
 	import numpy as np
-	from campy import livefeed
+	from luc3d_feeds import livefeed
 	from test_livefeed import name
 	monkeypatch.setattr(livewatch, "LOST_AFTER_S", 0.0)
 	monkeypatch.setattr(livewatch, "ATTACH_S", 0.0)
@@ -320,7 +320,7 @@ def test_ctrl_c_at_any_instruction_of_campy_watch_stops_it(monkeypatch, python_c
 	# own handler, on Python 3.13.9, some ended with a KeyboardInterrupt past its except and finally (campy/ctrlc.py)
 	import os, random, signal, threading, time
 	import numpy as np
-	from campy import livefeed
+	from luc3d_feeds import livefeed
 	from test_livefeed import name
 
 	class Spin: # campy-watch's time, its waits taking no time

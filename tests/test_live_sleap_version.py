@@ -1,5 +1,5 @@
 """
-campy-live and campy-infer need sleap-nn 0.3.5 or later (luc3d_live/live.py:
+campy-live and campy-infer need sleap-nn 0.3.5 or later (luc3d_live_pose/live.py:
 SleapProblem), which has the two fixes campy used to patch in itself: every
 crop cut at the model's crop size (talmolab/sleap-nn#780; 0.3.3 cut a set's
 crops a pixel short for some centroids, #778) and tied centroid peaks kept
@@ -7,7 +7,7 @@ crops a pixel short for some centroids, #778) and tied centroid peaks kept
 """
 import pytest
 
-from luc3d_live import live
+from luc3d_live_pose import live
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("sleap_nn")

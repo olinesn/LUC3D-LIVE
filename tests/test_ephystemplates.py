@@ -1,5 +1,5 @@
 """
-luc3d_live/ephystemplates.py: a live sorter's templates from a recording session.
+luc3d_live_ephys/ephystemplates.py: a live sorter's templates from a recording session.
 The synthetic units of test_ephyssort.py, recorded as a ChronicRecord
 session is (one file per bout, <run>_g0_tN.imec1000.ap.bin), joined, sorted
 by a stand-in Kilosort (in a process of its own, as Kilosort's environment
@@ -11,7 +11,7 @@ import csv, json, os, shutil, sys, textwrap
 import numpy as np
 import pytest
 
-from luc3d_live import ephyslive as el, ephystemplates as et
+from luc3d_live_ephys import ephyslive as el, ephystemplates as et
 from test_ephyssort import Recording, WritePhy
 
 # CPU-heavy (training templates from a session (numba)): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
@@ -149,7 +149,7 @@ def test_templates_from_a_session_joined_sorted_and_trained(session, tmp_path, m
 		import json, os, sys
 		import numpy as np
 		sys.path.insert(0, {tests!r})
-		from luc3d_live import ephyslive as el
+		from luc3d_live_ephys import ephyslive as el
 		from test_ephyssort import WritePhy
 
 		def run_kilosort(settings, probe, results_dir):

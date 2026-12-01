@@ -22,37 +22,57 @@ frame to LUC3D-LIVE through shared memory, as it arrives. LUC3D-LIVE then:
 It also reads a Neuropixels probe live from SpikeGLX, and sorts spikes as they
 come in (`campy-ephys`).
 
+## How it fits together
+
+LUC3D-LIVE is a platform: each kind of live work is a **module**, a program of its own in an environment of its own
+(CUDA and sleap-nn for poses, SpikeGLX's for ephys), and one crashing stops nothing else. They talk only through
+shared-memory rings: campy's cameras in, each module's results out. One repository, four packages:
+
+| Folder | Package | What it is |
+|---|---|---|
+| `packages/feeds` | `luc3d-live-feeds` (`luc3d_feeds`) | **The contract**: the rings (`livefeed`, `liveresults`), their health checks, the host clock, and how a module describes itself. numpy only. campy depends on it and on nothing else here, so campy records without LUC3D-LIVE |
+| `.` | `luc3d-live` (`luc3d_live`) | **The core**: the supervisor (`luc3d-live run`), the modules' registry, the live view, alerts, the frames to label next |
+| `modules/pose` | `luc3d-live-pose` (`luc3d_live_pose`) | **Pose**: campy-live, SLEAP poses in 2D and 3D |
+| `modules/ephys` | `luc3d-live-ephys` (`luc3d_live_ephys`) | **Ephys**: campy-ephys, a Neuropixels probe from SpikeGLX, with a live sorter |
+
+`modules/usv` (DAS and Vocalocator) and `modules/photometry` are next: their READMEs say what they will read and
+publish. A module says what it is through an entry point in the `luc3d_live.modules` group
+(`packages/feeds/luc3d_feeds/modules.py`), and the contract's version (`CONTRACT_VERSION`) is checked before the
+supervisor starts it.
+
 ## The commands
 
-| Command | What it does |
-|---|---|
-| `campy-live` | Tracks the cameras' frames live: SLEAP inference, then 3D and identities |
-| `campy-live-view` | One window for every camera, with the tracking drawn on top. campy-acquire opens it to show its cameras too |
-| `campy-live-flag` | After a recording, picks the moments campy-live probably got wrong, to label next |
-| `campy-watch` | Watches the live tracking, and sends alerts when cameras drift apart or tracking is lost |
-| `campy-ephys` | Live ephys from SpikeGLX: the signal, threshold spikes, and a sorter trained on a Kilosort 4 sort |
+| Command | Package | What it does |
+|---|---|---|
+| `campy-live` | pose | Tracks the cameras' frames live: SLEAP inference, then 3D and identities |
+| `campy-live-view` | core | One window for every camera, with the tracking drawn on top |
+| `campy-live-flag` | core | After a recording, picks the moments campy-live probably got wrong, to label next |
+| `campy-watch` | core | Watches the cameras and the tracking, and sends alerts when they go wrong |
+| `campy-ephys` | ephys | Live ephys from SpikeGLX: the signal, threshold spikes, and a sorter trained on a Kilosort 4 sort |
+| `luc3d-live` | core | `modules` (what's installed here), `check`, `register` (once per environment), `run` (the supervisor) |
 
-The commands keep the names they had in campy, so existing rig configs,
-launchers and the campy-session panel work unchanged.
+The commands keep the names they had in campy, so rig profiles, launchers and the campy-session panel work
+unchanged.
 
 ## Installing
 
-LUC3D-LIVE runs on top of campy, and needs it installed in the same Python
-environment, from campy's repository. (The `campy` package on PyPI is a
-different one.)
+Install the contract, then campy, from their repositories (the `campy` package on PyPI is a different one), then
+the core and the modules this environment runs:
 
 ```bash
-git clone https://github.com/olinesn/campy.git
 git clone https://github.com/olinesn/LUC3D-LIVE.git
+git clone https://github.com/olinesn/campy.git
+pip install -e ./LUC3D-LIVE/packages/feeds
 pip install -e ./campy
-pip install -e ./LUC3D-LIVE
+pip install -e ./LUC3D-LIVE -e ./LUC3D-LIVE/modules/pose      # the inference environment
+pip install -e ./LUC3D-LIVE/modules/ephys                      # where campy-ephys runs
+luc3d-live register                                            # once in each environment with modules
 ```
 
-Live tracking also needs the inference environment: PyTorch and sleap-nn for
-your GPU (NVIDIA CUDA, AMD ROCm, Intel XPU or a Jetson). campy's
-[live tracking guide](https://github.com/olinesn/campy/blob/dev/docs/live-tracking.md)
-covers the two-environment setup, registering the environment with
-`campy-session register-live`, and each kind of GPU.
+In the inference environment, install campy with `--no-deps` (its camera drivers aren't needed there), and PyTorch
+and sleap-nn for your GPU (NVIDIA CUDA, AMD ROCm, Intel XPU or a Jetson). campy's
+[live tracking guide](https://github.com/olinesn/campy/blob/dev/docs/live-tracking.md) covers the two environments
+and each kind of GPU.
 
 ## Documentation
 
@@ -71,6 +91,8 @@ installed (`tests/conftest.py`):
 pip install pytest pytest-xdist hypothesis==6.170.24 sleap-io numba
 python -m pytest -n 4 tests
 ```
+
+The tests cover all four packages, so install all four.
 
 The code moved here from campy with its history (`git log` goes back to campy-live's
 first commit). Pull request numbers in older commit messages are campy's

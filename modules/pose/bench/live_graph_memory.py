@@ -2,7 +2,7 @@
 """GPU memory and time per set of campy-live's CUDA graphs, with one memory pool per model or one per graph.
 
 campy-live --cuda-graphs records the instance model as a graph for each count
-of animals found (luc3d_live/live.py: CUDAGraphed), up to frames x max-instances
+of animals found (luc3d_live_pose/live.py: CUDAGraphed), up to frames x max-instances
 graphs, and each graph keeps the memory it was recorded in. This builds
 campy-live's random-weights model as campy-live does with a trained one
 (--cuda-graphs, the warm-up running every count of crops), says how much GPU
@@ -20,8 +20,8 @@ GPU (CUDA or ROCm) and sleap-nn.
 """
 import argparse, json, sys, time
 
-from luc3d_live import live
-from campy import strictjson
+from luc3d_live_pose import live
+from luc3d_feeds import strictjson
 
 p = argparse.ArgumentParser()
 p.add_argument("--pools", required=True, choices=["shared", "separate", "eager"])

@@ -1,5 +1,5 @@
 """
-campy-live --fast-upsample (luc3d_live/live.py: LayoutUpsample): the models'
+campy-live --fast-upsample (luc3d_live_pose/live.py: LayoutUpsample): the models'
 bilinear upsampling layers run in the other memory layout where that was
 timed faster, with the same results. On the CPU: the layer's two ways agree
 and the layers are found and put back; with a GPU (CUDA or ROCm): the
@@ -11,7 +11,7 @@ import argparse
 import numpy as np
 import pytest
 
-from luc3d_live import live
+from luc3d_live_pose import live
 
 torch = pytest.importorskip("torch")
 

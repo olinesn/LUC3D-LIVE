@@ -2,7 +2,7 @@
 campy-live: SLEAP pose estimation on the frames campy is recording.
 
 campy-acquire, with liveFeed True, copies each camera's frames into shared
-memory (campy/livefeed.py). campy-live reads them, as a separate program that
+memory (luc3d_feeds/livefeed.py). campy-live reads them, as a separate program that
 campy never waits for: it takes the newest set of frames that every camera
 has (the same frame number on each), runs a sleap-nn top-down model on the
 set as one batch, logs the keypoints, and goes straight to the newest set
@@ -21,7 +21,7 @@ without its dependencies, then LUC3D-LIVE
 
 or run it from the two folders:
 
-    PYTHONPATH=<LUC3D-LIVE folder><sep><campy folder> python -m luc3d_live.live --cameras 3
+    PYTHONPATH=<LUC3D-LIVE folder><sep><campy folder> python -m luc3d_live_pose.live --cameras 3
 
 (<sep>: ; on Windows, : elsewhere.)
 
@@ -117,7 +117,7 @@ Fields of each row:
   frame          the set's frame number: the frame number of the cameras
                  that lost no frame (cam_frame has each camera's own)
   host_ns        per camera: when campy got the frame (as hosttimes.npy, on
-                 campy's host clock, campy/clock.py); 0 for a camera left
+                 campy's host clock, luc3d_feeds/clock.py); 0 for a camera left
                  out of the set
   written_ns     per camera: when it was in shared memory (time.perf_counter_ns)
   stamp          per camera: the camera's timestamp, seconds
@@ -306,11 +306,11 @@ the engine fuses the upsampling itself (EVO-X2: 5.9 ms a set, against 10.6
 with --fast-upsample and no engine); it is for the networks run in torch.
 
 With --results-feed on (the default), each row also goes into shared memory,
-campy-live-results (campy/liveresults.py), as it is logged: campy-live-view
+campy-live-results (luc3d_feeds/liveresults.py), as it is logged: campy-live-view
 (luc3d_live/liveview.py) shows them on the cameras' frames.
 
 Latency, from a frame reaching the computer to its keypoints, is done_ns
-minus host_ns, both on campy's host clock (campy/clock.py), one clock in
+minus host_ns, both on campy's host clock (luc3d_feeds/clock.py), one clock in
 every process. That is time.monotonic_ns, except on Windows before Python
 3.13, where time.monotonic moves in steps of 15.6 ms and the host clock is
 time.perf_counter_ns instead: precise there too. The summary's inference and
@@ -322,8 +322,9 @@ and its first.
 import argparse, gc, json, math, os, queue, signal, sys, threading, time
 from datetime import datetime
 import numpy as np
-from campy import children, cpus, defaults, livefeed, liveresults, manifest, runstats, stopfile, strictjson
-from campy import clock as hostclock # not clock: Run's clock is the GPU's
+from campy import children, cpus, defaults, manifest, runstats, stopfile
+from luc3d_feeds import livefeed, liveresults, strictjson
+from luc3d_feeds import clock as hostclock # not clock: Run's clock is the GPU's
 from campy.frametimes import GrowingNpy, Writer
 
 # TORCHINDUCTOR_CACHE_DIR as campy-live was started with it: torch's inductor
@@ -2955,7 +2956,7 @@ class Log:
 	def Add(self, row, frames, poses=None, pose3d_ns=None, durations=None):
 		# The row, with its 3D poses (pose3d.Poses) when they were made.
 		# durations: (inference, 3D) in ns, timed with time.perf_counter_ns;
-		# the row's *_ns times are on the host clock (campy/clock.py)
+		# the row's *_ns times are on the host clock (luc3d_feeds/clock.py)
 		if poses is not None:
 			row["pose3d_ns"] = pose3d_ns
 			row["points3d"] = poses.points3d
@@ -3215,7 +3216,7 @@ def Run(args):
 		summary["session"] = session.Path() if session else None
 		with open(out + ".json", "x") as f:
 			# Strict JSON: an infinite or NaN number as the text "Infinity",
-			# "-Infinity" or "NaN" (campy/strictjson.py)
+			# "-Infinity" or "NaN" (luc3d_feeds/strictjson.py)
 			strictjson.dump(summary, f, indent=2)
 		Say("Done, {}: {}".format(summary["ended"], Line(summary, log)))
 		Say("Summary in {}.json.".format(out))
@@ -3710,7 +3711,7 @@ def Parser():
 	p.add_argument("--cameras", type=int, default=3, help="How many cameras: rings <name>-0 to <name>-<cameras - 1>.")
 	p.add_argument("--name", default=livefeed.DEFAULT_NAME, help="campy's liveFeedName.")
 	p.add_argument("--rings", default="", help="Or the rings' names, comma-separated, in camera order.")
-	p.add_argument("--model", default="random", choices=sorted(MODELS), help="See campy-live's help (python -m pydoc luc3d_live.live).")
+	p.add_argument("--model", default="random", choices=sorted(MODELS), help="See campy-live's help (python -m pydoc luc3d_live_pose.live).")
 	p.add_argument("--frame-shape", default="1024x1280x1", help="The frames' height x width x channels the model \
 		is made and warmed up for before the feed comes; a feed of another size has it made again.")
 	p.add_argument("--centroid", default="", help="--model sleap: the trained centroid model's folder.")

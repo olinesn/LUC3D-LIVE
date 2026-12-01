@@ -15,7 +15,7 @@ panel says what the OpenCV window's drawn panel says, in Qt's fonts, a few
 times a second: what is wrong (a camera behind, losing frames or a frame
 off the others; too few animals with good 3D, or one far off), in red at
 its top, then the tracking strip (each identity's last 10 s;
-campy/livehealth.py), then the rest.
+luc3d_feeds/livehealth.py), then the rest.
 
 The keys are the OpenCV window's (liveview.Viewer.Key), as LUC3D's: v one
 camera alone, g every camera, the arrows the previous or next camera, \\ the

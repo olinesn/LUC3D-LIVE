@@ -1,11 +1,13 @@
 """
-campy-acquire's one window (campy/acquireview.py): campy-live-view reading every camera's feed, a camera
-unplugged and plugged back in. Moved from campy's tests/test_acquireview.py, whose tests of how campy-acquire starts it stay in campy.
+campy-live-view on a real campy-acquire's cameras (campy/acquireview.py, with campy-live-view in place of campy's
+camera window): every camera's feed read, a camera unplugged and plugged back in. Moved from campy's
+tests/test_acquireview.py, whose tests of how campy-acquire starts its window stay in campy.
 """
 
 import json, os, re, subprocess, sys, types
 import pytest
-from campy import acquireview, configurator, livefeed, manifest
+from campy import acquireview, configurator, manifest
+from luc3d_feeds import livefeed
 from test_emu import write_clip
 from test_acquireview import REPO # campy's tests (tests/conftest.py)
 
@@ -35,6 +37,9 @@ def test_campy_acquire_opens_one_view_that_reads_every_cameras_feed(tmp_path):
 		env.pop(key, None)
 	code = ("import sys; sys.argv = ['campy-acquire', sys.argv[1]]\n"
 		"from campy import acquireview\n"
+		# campy-acquire's window is campy's camera window; these tests put campy-live-view in its place
+		"acquireview.VIEW_MODULE, acquireview.VIEW_NAME, acquireview.LOG = 'luc3d_live.liveview', "
+		"'campy-live-view window', 'campy-live-view.log'\n"
 		"args = acquireview.Args\n"
 		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal']\n"
 		"from campy.campy import Main; Main()")
@@ -49,7 +54,7 @@ def test_campy_acquire_opens_one_view_that_reads_every_cameras_feed(tmp_path):
 	log = (session / "campy-live-view.log").read_text()
 	assert re.search(r"Live feed: Camera0 64x48, Camera1 64x48", log), log
 	assert "No Qt here" not in log and "Cannot open a window" not in log, log
-	assert "campy-live-view stopped" not in out
+	assert "window stopped" not in out
 
 
 def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path):
@@ -80,6 +85,9 @@ def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path
 		env.pop(key, None)
 	code = ("import sys; summary = sys.argv[2]; sys.argv = ['campy-acquire', sys.argv[1]]\n"
 		"from campy import acquireview\n"
+		# campy-acquire's window is campy's camera window; these tests put campy-live-view in its place
+		"acquireview.VIEW_MODULE, acquireview.VIEW_NAME, acquireview.LOG = 'luc3d_live.liveview', "
+		"'campy-live-view window', 'campy-live-view.log'\n"
 		"args = acquireview.Args\n"
 		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--seconds', '5', "
 		"'--summary', summary]\n"
@@ -122,6 +130,9 @@ def test_a_camera_plugged_back_in_comes_back_into_the_view(tmp_path):
 		env.pop(key, None)
 	code = ("import sys; sys.argv = ['campy-acquire', sys.argv[1]]\n"
 		"from campy import acquireview\n"
+		# campy-acquire's window is campy's camera window; these tests put campy-live-view in its place
+		"acquireview.VIEW_MODULE, acquireview.VIEW_NAME, acquireview.LOG = 'luc3d_live.liveview', "
+		"'campy-live-view window', 'campy-live-view.log'\n"
 		"args = acquireview.Args\n"
 		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal']\n"
 		"from campy.campy import Main; Main()")
