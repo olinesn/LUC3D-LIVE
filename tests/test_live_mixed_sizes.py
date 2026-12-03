@@ -15,7 +15,8 @@ import sys
 import numpy as np
 import pytest
 
-from campy import live, livemodels, session
+from campy import livemodels, session
+from luc3d_live_pose import live
 from test_emu import write_clip
 from test_livemodels import live_config, model # noqa: F401
 from test_session import home, write_config # noqa: F401 (home: a fixture)
@@ -193,7 +194,7 @@ def test_a_recording_of_cameras_of_different_sizes_with_campy_live(tmp_path):
 	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1")
 	env.pop("IMAGEIO_FFMPEG_EXE", None)
 	out = str(tmp_path / "live")
-	reader = subprocess.Popen([sys.executable, "-m", "campy.live", "--cameras", "2", "--name", ring, "--model", "none",
+	reader = subprocess.Popen([sys.executable, "-m", "luc3d_live_pose.live", "--cameras", "2", "--name", ring, "--model", "none",
 		"--out", out, "--wait-sec", "60", "--report-sec", "0", "--cpus", "none",
 		"--frame-shape", "48x64x1,80x96x1"], cwd=str(tmp_path), env=env, stdout=subprocess.PIPE,
 		stderr=subprocess.STDOUT, text=True)

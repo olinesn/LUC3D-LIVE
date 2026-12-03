@@ -9,7 +9,7 @@ graph). Needs torch and sleap-nn.
 import numpy as np
 import pytest
 
-from campy import live
+from luc3d_live_pose import live
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("sleap_nn")

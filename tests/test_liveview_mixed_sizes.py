@@ -12,7 +12,7 @@ import types
 import numpy as np
 import pytest
 
-from campy import liveview
+from luc3d_live import liveview
 from test_liveview import centroid, square, view_args
 from test_livefeed import name
 
@@ -155,10 +155,10 @@ def test_a_recording_of_cameras_of_different_sizes_tracked_and_viewed(tmp_path):
 	env.pop("IMAGEIO_FFMPEG_EXE", None)
 	out = str(tmp_path / "live")
 	common = dict(cwd=str(tmp_path), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-	live = subprocess.Popen([sys.executable, "-m", "campy.live", "--cameras", "2", "--name", ring, "--model", "none",
+	live = subprocess.Popen([sys.executable, "-m", "luc3d_live_pose.live", "--cameras", "2", "--name", ring, "--model", "none",
 		"--out", out, "--wait-sec", "60", "--report-sec", "0", "--cpus", "none", "--frame-shape", "48x64x1,80x96x1"],
 		**common)
-	view = subprocess.Popen([sys.executable, "-m", "campy.liveview", "--cameras", "2", "--name", ring, "--no-window",
+	view = subprocess.Popen([sys.executable, "-m", "luc3d_live.liveview", "--cameras", "2", "--name", ring, "--no-window",
 		"--summary", str(tmp_path / "view.json"), "--priority", "normal", "--seconds", "60"], **common)
 	try:
 		code = "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy import Main; Main()"
