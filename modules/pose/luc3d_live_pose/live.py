@@ -32,6 +32,14 @@ loads and warms up the model first (5-8 s with trained models), for frames of
 feed, so it is ready for the recording's first frame. A feed of another frame
 size has the model built again (and its first seconds missed).
 
+Cameras of different sizes (a 1920x1200 camera beside 1280x1024 ones) go to
+the model in one set: each camera's frame is fitted on its own into one
+shared frame (resized by its scale, padded with black on the right and at the
+bottom), as sleap-nn fits each frame offline, and its keypoints are put back
+on its own pixels (CameraFit). Each camera's scale (--camera-fit,
+--camera-scale) is said at the start and kept in campy-live-session.json
+(camera_fit). --frame-shape then gives one shape per camera.
+
 Models (--model)
 ----------------
 random   (default) random-weight models of the sizes the live benchmark
@@ -473,9 +481,11 @@ class Cameras:
 			# first frame as their ring is made, and each look missed is a
 			# frame or two of the recording's start not analysed
 			time.sleep(0.02)
-		shapes = {(r.shape, r.dtype.str) for r in self.readers}
-		if len(shapes) > 1:
-			raise ValueError("the cameras' frames differ in size or type: {}".format(
+		# Cameras of different sizes are fitted into one frame for the model (CameraFit); their channels and type
+		# must be the same
+		kinds = {(r.shape[2:], r.dtype.str) for r in self.readers}
+		if len(kinds) > 1:
+			raise ValueError("the cameras' frames differ in channels or type: {}".format(
 				", ".join("{} {}x{}x{} {}".format(r.cameraName, *(r.shape + (r.dtype,))) for r in self.readers)))
 		rate = self.readers[0].Info("frameRate")
 		if rate and rate > 0:
@@ -491,8 +501,15 @@ class Cameras:
 		r = self.readers[i]
 		return r.cameraName if r is not None and r.cameraName else self.names[i]
 
+	def Shapes(self):
+		# Each camera's frames: (height, width, channels)
+		return [tuple(r.shape) for r in self.readers]
+
 	def Describe(self):
 		r = self.readers[0]
+		if len(set(self.Shapes())) > 1: # cameras of different sizes
+			return "{} cameras ({}), {}, {} slots each".format(len(self.readers), ", ".join("{} {}x{}x{}".format(
+				q.cameraName or n, *q.shape) for q, n in zip(self.readers, self.names)), r.dtype, r.slots)
 		return "{} cameras ({}), {}x{}x{} {}, {} slots each".format(len(self.readers),
 			", ".join(r.cameraName or n for r, n in zip(self.readers, self.names)), *(r.shape + (r.dtype, r.slots)))
 
@@ -827,6 +844,185 @@ def Synchronize(device):
 		torch.mps.synchronize()
 
 
+def FitScale(hw, max_hw):
+	# sleap-nn's sizematcher's scale for a frame of hw (height, width) fitted into max_hw (either may be None: that
+	# side as the frame's), as sleap_nn.data.resizing.compute_eff_scale gives it
+	h, w = hw
+	mh = h if max_hw is None or max_hw[0] is None else max_hw[0]
+	mw = w if max_hw is None or max_hw[1] is None else max_hw[1]
+	if (h, w) == (mh, mw):
+		return 1.0
+	return min(mh / h, mw / w)
+
+
+class CameraFit:
+	"""
+	Cameras of different sizes, in one set for the model: each camera's
+	frame fitted on its own into one shared frame (the canvas), as sleap-nn's
+	sizematcher fits each frame (resized by its scale, then padded with black
+	on the right and at the bottom), and the model then runs the set as it
+	runs one of cameras all the same size. Back() puts each camera's
+	centroids and keypoints back on its own pixels (divided by its scale),
+	and drops an animal whose centroid is found in its black padding.
+
+	Each camera's scale, by --camera-fit:
+	- model (the default): the model's own frame size (its max_height and
+	  max_width) if it has one, as sleap-nn fits every frame offline, so a
+	  camera larger or smaller than that is resized; with none, 1;
+	- pixels: 1, each camera at its own pixels (the model's sizematcher then
+	  left out, so no camera is resized);
+	and --camera-scale, one per camera, overrides it (e.g. a camera with
+	twice the others' pixels on the same view at 0.5, its animals then as
+	many pixels as the others').
+
+	The canvas: the model's frame size, when every camera fits in it; else
+	the largest camera's (as fitted). The host buffer the sets are copied
+	into holds the largest camera's frames (raw), each camera's frame at its
+	top left; the fit runs on the device, after the one upload.
+
+	Cameras all the same size, with no --camera-scale and --camera-fit
+	model: no fit (Needed() False), and the set goes to the model as it
+	always has, its sizematcher fitting the whole set.
+	"""
+
+	def __init__(self, shapes, max_hw=None, mode="model", scales=None):
+		self.shapes = [tuple(int(v) for v in s) for s in shapes]
+		if len({s[2] for s in self.shapes}) > 1:
+			raise SystemExit("campy-live: the cameras' frames have different channels ({}): grey and colour "
+				"cameras can't share a set yet".format(", ".join("x".join(str(v) for v in s) for s in self.shapes)))
+		if mode not in ("model", "pixels"):
+			raise SystemExit("--camera-fit {}: model or pixels".format(mode))
+		self.mode = mode
+		self.max_hw = None if max_hw is None or (max_hw[0] is None and max_hw[1] is None) else tuple(max_hw)
+		if scales is not None and len(scales) not in (1, len(self.shapes)):
+			raise SystemExit("--camera-scale: one scale, or one per camera ({}), not {}".format(len(self.shapes),
+				len(scales)))
+		if scales is not None and len(scales) == 1:
+			scales = list(scales) * len(self.shapes)
+		self.given = scales is not None
+		self.raw = (max(s[0] for s in self.shapes), max(s[1] for s in self.shapes), self.shapes[0][2])
+		self.scales, self.fitted = [], []
+		for k, (h, w, _) in enumerate(self.shapes):
+			if scales is not None:
+				s = float(scales[k])
+				if not s > 0:
+					raise SystemExit("--camera-scale: each scale above 0, not {}".format(scales[k]))
+			elif mode == "model":
+				s = FitScale((h, w), self.max_hw)
+			else:
+				s = 1.0
+			self.scales.append(s)
+			# as sleap-nn's sizematcher rounds: int(round(side * scale))
+			self.fitted.append((h, w) if s == 1.0 else (int(round(h * s)), int(round(w * s))))
+		same = len(set(self.shapes)) == 1
+		self.needed = not (same and mode == "model" and not self.given)
+		fh, fw = max(f[0] for f in self.fitted), max(f[1] for f in self.fitted)
+		if self.max_hw is not None and fh <= (self.max_hw[0] or fh) and fw <= (self.max_hw[1] or fw):
+			# the model's own frame size: its sizematcher then has nothing to do
+			self.canvas = (self.max_hw[0] or fh, self.max_hw[1] or fw)
+			self.keepsSizematcher = True
+		else:
+			self.canvas = (fh, fw)
+			self.keepsSizematcher = self.max_hw is None # with one, left out: it would resize the whole canvas
+		self.groups = None # on the device: (indices, (h, w), (th, tw)) per size, made at the first Apply
+
+	def Needed(self):
+		return self.needed
+
+	def Shape(self):
+		# The canvas, as the model sees a frame: (height, width, channels)
+		return (self.canvas[0], self.canvas[1], self.raw[2]) if self.needed else self.raw
+
+	def Resized(self):
+		# The cameras resized (scale not 1): [(index, scale)]
+		return [(k, s) for k, s in enumerate(self.scales) if s != 1.0] if self.needed else []
+
+	def Describe(self, names=None):
+		if not self.needed:
+			return None
+		names = names or ["camera {}".format(k) for k in range(len(self.shapes))]
+		parts = []
+		for k, ((h, w, _), s, (th, tw)) in enumerate(zip(self.shapes, self.scales, self.fitted)):
+			parts.append("{} {}x{}{}".format(names[k], w, h, "" if s == 1.0 else " at {:.3g} ({}x{})".format(s, tw, th)))
+		why = "--camera-scale" if self.given else "the model's frame size, as sleap-nn fits each frame" \
+			if self.mode == "model" and self.max_hw is not None else "each at its own pixels"
+		text = "Cameras of different sizes: {}, each into a {}x{} frame ({}){}".format("; ".join(parts),
+			self.canvas[1], self.canvas[0], why, "" if self.keepsSizematcher else
+			", the model's own frame size ({}x{}) left out".format(self.max_hw[1] or "-", self.max_hw[0] or "-"))
+		resized = self.Resized()
+		if resized and not self.given:
+			# Said plainly: a resized camera's animals are smaller (or larger) in the model's frame than in its own,
+			# which the model may not have learned
+			text += ". Warning: {}. If the model learned animals at the size they are in each camera's own frames, " \
+				"give --camera-fit pixels (or each camera's scale, --camera-scale)".format("; ".join(
+				"{}'s animals are {:.3g} times their size in its own frames".format(names[k], f) for k, f in resized))
+		return text
+
+	def Views(self, array):
+		# Where each camera's frame goes in the host buffer (cameras x raw): its top left corner
+		return [array[k, :h, :w] for k, (h, w, _) in enumerate(self.shapes)]
+
+	def Apply(self, frames):
+		"""
+		The set on the device (cameras, raw height, raw width, channels) ->
+		(cameras, canvas height, canvas width, channels), each camera's
+		frame resized by its scale (torchvision's resize, as sleap-nn's
+		sizematcher) and at the top left, black elsewhere. Fixed shapes:
+		recorded in a CUDA graph as is.
+		"""
+		import torch
+		import torch.nn.functional as F
+		if self.groups is None:
+			groups = {}
+			for k, ((h, w, _), fit) in enumerate(zip(self.shapes, self.fitted)):
+				groups.setdefault(((h, w), fit), []).append(k)
+			self.groups = [(torch.tensor(ks, dtype=torch.long, device=frames.device), hw, fit)
+				for (hw, fit), ks in groups.items()]
+		H, W = self.canvas
+		out = torch.zeros((frames.shape[0], H, W, frames.shape[3]), dtype=frames.dtype, device=frames.device)
+		for ks, (h, w), (th, tw) in self.groups:
+			x = frames.index_select(0, ks)[:, :h, :w, :]
+			if (th, tw) != (h, w):
+				import torchvision.transforms.v2.functional as tvf
+				x = tvf.resize(x.permute(0, 3, 1, 2), size=[th, tw]).permute(0, 2, 3, 1)
+			x = F.pad(x, (0, 0, 0, W - tw, 0, H - th)) # channels, width, height
+			out.index_copy_(0, ks, x.contiguous())
+		return out
+
+	def Back(self, result):
+		"""
+		The model's results (numpy, cameras first) back on each camera's own
+		pixels: x and y divided by its scale; an animal whose centroid is in
+		the padding (beyond the camera's fitted frame, where its own frames
+		have nothing) is dropped whole (NaN). A keypoint past the frame's
+		edge is kept, as sleap-nn keeps one in a frame of its own size (its
+		crops reach past the edge too, into black).
+		"""
+		if not self.needed or not result:
+			return result
+		H, W = self.canvas
+		keys = [k for k in ("centroids", "keypoints") if result.get(k) is not None]
+		n = len(result[keys[0]]) if keys else 0
+		for k, (s, (th, tw)) in enumerate(zip(self.scales[:n], self.fitted[:n])):
+			padded = th < H or tw < W
+			if padded and result.get("centroids") is not None:
+				c = result["centroids"][k]
+				out = ~((c[..., 0] < tw) & (c[..., 1] < th)) & np.isfinite(c).all(-1)
+				if out.any():
+					for key in ("centroids", "keypoints"):
+						if result.get(key) is not None:
+							result[key][k][out] = np.nan
+					for key in ("centroid_vals", "peak_vals"):
+						if result.get(key) is not None:
+							result[key][k][out] = np.nan
+					if result.get("found_mask") is not None:
+						result["found_mask"][k][out] = False
+			if s != 1.0:
+				for key in keys:
+					result[key][k] /= s
+		return result
+
+
 class NoModel:
 	"""--model none: no inference, the feed alone."""
 	device = "cpu"
@@ -861,7 +1057,11 @@ class TopDown:
 		self.device = ResolveDevice(args.device)
 		self.precision = args.precision
 		self.instances = args.max_instances
-		self.n_frames, self.shape = n_frames, shape
+		# Each camera's frame shape (one shape: every camera's), and the shape the model sees: with cameras of
+		# different sizes, the shared frame they are fitted into (CameraFit); the random model sizes its maps from it
+		self.shapes = CameraShapes(shape, n_frames)
+		fitMode, fitScales = getattr(args, "camera_fit", "model"), CameraScales(getattr(args, "camera_scale", ""))
+		self.n_frames, self.shape = n_frames, CameraFit(self.shapes, None, fitMode, fitScales).Shape()
 		# --engine: auto (the default) is FixedEngine.Pick's choice, and if
 		# that can't be made, the networks in torch, as off, said once
 		# (engineNote); any other choice that can't be made stops campy-live
@@ -885,6 +1085,7 @@ class TopDown:
 		if problem:
 			raise SystemExit(problem)
 		self.layer, self.text = self.Build(args)
+		self.cameraFit = self.Fit(fitMode, fitScales)
 		self.args = args
 		self.upsamples = []
 		if FastUpsample(args, self.device, self.memoryFormat, engine):
@@ -906,6 +1107,7 @@ class TopDown:
 			try:
 				self.fixed = FixedCrops(self.layer, n_frames, self.device, args.max_instances, graph=graphs,
 					engine=engine, cache=getattr(args, "engine_cache", ""))
+				self.fixed.cameraFit = self.cameraFit
 			except SystemExit as e:
 				if fixed == "on" or explicit:
 					raise
@@ -921,6 +1123,25 @@ class TopDown:
 				graphed = CUDAGraphed(backend.model, backend.use_fp16)
 				backend.model, backend.use_fp16 = graphed, False # fp16 now inside the graph
 				self.graphs.append(graphed)
+
+	def Fit(self, mode, scales):
+		# Cameras of different sizes (or --camera-fit pixels, --camera-scale): each camera's frames into the shared
+		# frame the model then sees (CameraFit), None when not needed. The model's own frame size (its
+		# sizematcher's max_height and max_width) sets each camera's scale with --camera-fit model; when the shared
+		# frame isn't that size, the sizematcher is left out: it would resize the whole shared frame again
+		cfg = self.layer.centroid_layer.preprocess_config
+		fit = CameraFit(self.shapes, (cfg.max_height, cfg.max_width), mode, scales)
+		if not fit.Needed():
+			return None
+		if not fit.keepsSizematcher:
+			# sleap-nn's configs are frozen (attrs): a copy without the frame size, in the layer's place
+			import attrs
+			self.layer.centroid_layer.preprocess_config = attrs.evolve(cfg, max_height=None, max_width=None)
+		self.shape = fit.Shape()
+		return fit
+
+	def DescribeFit(self):
+		return self.cameraFit.Describe() if self.cameraFit is not None else None
 
 	def AddUpsamples(self):
 		# --fast-upsample's layers, before CUDAGraphed wraps the models
@@ -951,11 +1172,13 @@ class TopDown:
 		return host.to(self.device, non_blocking=True)
 
 	def Predict(self, frames):
-		if self.fixed is not None:
+		if self.fixed is not None: # (the fit inside its set: FixedCrops.Pipeline)
 			result = self.fixed.Predict(frames)
 			if self.nodes is None:
 				self.nodes = result["keypoints"].shape[2]
-			return result
+			return result if self.cameraFit is None else self.cameraFit.Back(result)
+		if self.cameraFit is not None:
+			frames = self.cameraFit.Apply(frames)
 		out = self.layer.predict(frames)
 		result = {}
 		for key, field in (("centroids", "pred_centroids"), ("centroid_vals", "pred_centroid_values"),
@@ -964,7 +1187,7 @@ class TopDown:
 			result[key] = None if value is None else value.detach().float().cpu().numpy()
 		if result["keypoints"] is not None and self.nodes is None and result["keypoints"].size:
 			self.nodes = result["keypoints"].shape[2]
-		return result
+		return result if self.cameraFit is None else self.cameraFit.Back(result)
 
 	def Warm(self, host, crops=()):
 		# The first call of each shape is slow (MIOpen finds its kernels on
@@ -1327,6 +1550,8 @@ class FixedCrops:
 	1024x1280 frames is none.
 	"""
 
+	cameraFit = None # cameras of different sizes: CameraFit, applied at the set's start (TopDown sets it)
+
 	def __init__(self, layer, n_frames, device, instances, graph=False, engine="eager", cache=""):
 		import torch
 		self.torch, self.layer, self.device = torch, layer, device
@@ -1530,6 +1755,8 @@ class FixedCrops:
 		or 0), keypoints x, y per node, peak value per node. NaN where none.
 		"""
 		torch = self.torch
+		if self.cameraFit is not None: # cameras of different sizes: each into the shared frame (CameraFit)
+			frames = self.cameraFit.Apply(frames)
 		raw = self.c._to_4d_tensor(frames)
 		x, eff = self.Preprocess(self.c, raw)
 		centroids, cvals, found = self.Centroids(self.Confmaps(self.c, x), self.c.preprocess_config.scale)
@@ -3104,7 +3331,7 @@ def Run(args):
 		# The model first, for the frames expected, so it is ready when the
 		# feed's first frame comes (campy makes its rings only a few seconds
 		# before the trigger); pose3d's imports too
-		expected = (FrameShape(args.frame_shape), np.dtype(np.uint8))
+		expected = (FrameShapes(args.frame_shape, len(names)), np.dtype(np.uint8))
 		model, host = Prepare(args, len(names), *expected)
 		warnings = DefaultWarnings(args, model) # said now, before the wait for the feed
 		if args.calibration:
@@ -3142,16 +3369,22 @@ def Run(args):
 		# cores; a list given moves it even where campy-live wasn't placed (the Jetson AGX Orin's --campy-cpus 8-11
 		# moved nothing before)
 		moved = PlaceCampy(args, cameras.readers)
-		shape, dtype = cameras.readers[0].shape, cameras.readers[0].dtype
+		shapes, dtype = cameras.Shapes(), cameras.readers[0].dtype
+		shape = shapes[0]
 		frameRate = cameras.readers[0].Info("frameRate")
-		if (shape, dtype) != expected:
+		if (shapes, dtype) != expected:
 			if args.model == "none":
-				host = HostBuffer(False, (len(names),) + shape, dtype)
+				raw = (max(s[0] for s in shapes), max(s[1] for s in shapes), shape[2])
+				host = HostBuffer(False, (len(names),) + raw, dtype)
 			else:
-				Say("The feed's frames are {}x{}x{} {}, not the {}x{}x{} {} the model was made for (--frame-shape): "
-					"making it again, for these.".format(*(shape + (dtype,) + expected[0] + (expected[1],))))
+				Say("The feed's frames are {} {}, not the {} {} the model was made for (--frame-shape): making it "
+					"again, for these.".format(ShapesText(shapes), dtype, ShapesText(expected[0]), expected[1]))
 				del model, host
-				model, host = Prepare(args, len(names), shape, dtype)
+				model, host = Prepare(args, len(names), shapes, dtype)
+		views = HostViews(host, shapes) # each camera's frame at its top left of the host buffer
+		fit = getattr(model, "cameraFit", None)
+		if fit is not None: # cameras of different sizes: each camera's scale, said with its name
+			Say(fit.Describe([r.cameraName or n for r, n in zip(cameras.readers, names)]) + ".")
 
 		tracker = Pose3D(args, [r.cameraName for r in cameras.readers]) if args.calibration else None
 		if tracker is not None:
@@ -3173,7 +3406,7 @@ def Run(args):
 		numbaLoading = tracker is not None and pose3d.FastStatus()["state"] == "loading"
 		reported, since = time.monotonic(), 0
 		while True:
-			got = cameras.NextSet(host.array, stop=stop)
+			got = cameras.NextSet(views, stop=stop)
 			if got is None:
 				break
 			frames, skipped = got
@@ -3207,7 +3440,8 @@ def Run(args):
 			calibration_size_mismatch=tracker.sizes if tracker else None,
 			cage=tracker.cages if tracker else None,
 			cameras=[r.cameraName for r in cameras.readers], feed=cameras.Report(),
-			rings=names, frame_shape=list(shape), frame_rate=frameRate, log=out + ".npy", cpus=placed,
+			rings=names, frame_shape=list(shape), frame_shapes=[list(s) for s in shapes],
+			camera_fit=FitSummary(model, cameras), frame_rate=frameRate, log=out + ".npy", cpus=placed,
 			cuda_graphs=model.DescribeGraphs() if hasattr(model, "DescribeGraphs") else None,
 			fast_upsample=model.DescribeUpsamples() if hasattr(model, "DescribeUpsamples") else None,
 			results_feed=log.results.name if log.results else None,
@@ -3637,10 +3871,14 @@ def UnplaceCampy(moved):
 
 
 def Prepare(args, n_frames, shape, dtype):
-	# The model, for sets of n_frames frames of shape and dtype, warmed up, and
-	# the host buffer the sets are copied into
-	model = MODELS[args.model](args, n_frames, shape)
-	host = HostBuffer(getattr(model, "torch", None) is not None, (n_frames,) + tuple(shape), dtype)
+	# The model, for sets of n_frames frames of shape (one shape, or one per camera: cameras of different sizes)
+	# and dtype, warmed up, and the host buffer the sets are copied into: the largest camera's frames, each
+	# camera's at its top left (HostViews)
+	shapes = CameraShapes(shape, n_frames)
+	# the model gets one shape when every camera's is the same (as it always has), else one per camera
+	model = MODELS[args.model](args, n_frames, shapes[0] if len(set(shapes)) == 1 else shapes)
+	raw = (max(s[0] for s in shapes), max(s[1] for s in shapes), shapes[0][2])
+	host = HostBuffer(getattr(model, "torch", None) is not None, (n_frames,) + raw, dtype)
 	if hasattr(model, "Warm"):
 		t = time.perf_counter()
 		model.Warm(host.tensor, crops=range(1, n_frames * args.max_instances + 1) if args.model == "sleap" else ())
@@ -3652,6 +3890,59 @@ def Prepare(args, n_frames, shape, dtype):
 	else:
 		Say("Model: {}.".format(model.Describe()))
 	return model, host
+
+
+def ShapesText(shapes):
+	# "1024x1280x1", or each camera's when they differ: "1024x1280x1, 1200x1920x1"
+	shapes = [tuple(s) for s in shapes]
+	return "x".join(str(v) for v in shapes[0]) if len(set(shapes)) == 1 else ", ".join("x".join(str(v) for v in s)
+		for s in shapes)
+
+
+def FitSummary(model, cameras):
+	# campy-live-session.json's camera_fit: each camera's scale into the shared frame, and that frame; None when
+	# the cameras went to the model as they are
+	fit = getattr(model, "cameraFit", None)
+	if fit is None:
+		return None
+	return dict(mode=fit.mode, given=fit.given, canvas=list(fit.canvas), sizematcher_kept=fit.keepsSizematcher,
+		cameras=[dict(camera=r.cameraName, frame=[s[1], s[0]], scale=k, fitted=[f[1], f[0]])
+			for r, s, k, f in zip(cameras.readers, fit.shapes, fit.scales, fit.fitted)])
+
+
+def HostViews(host, shapes):
+	# Each camera's frame in the host buffer: at its top left, the rest left black
+	return [host.array[k, :s[0], :s[1]] for k, s in enumerate(shapes)]
+
+
+def CameraShapes(shape, n):
+	# One (height, width, channels) for every camera, or one per camera -> n of them
+	if shape and isinstance(shape[0], (tuple, list)):
+		shapes = [tuple(int(v) for v in s) for s in shape]
+		if len(shapes) == 1:
+			return shapes * n
+		if len(shapes) != n:
+			raise SystemExit("--frame-shape: one shape, or one per camera ({}), not {}".format(n, len(shapes)))
+		return shapes
+	return [tuple(int(v) for v in shape)] * n
+
+
+def CameraScales(text):
+	# --camera-scale "1,0.5,1" -> [1.0, 0.5, 1.0]; "" -> None
+	text = str(text or "").strip()
+	if not text:
+		return None
+	try:
+		return [float(v) for v in text.split(",")]
+	except ValueError:
+		raise SystemExit("--camera-scale {}: numbers separated by commas, one per camera (or one for all)".format(
+			text))
+
+
+def FrameShapes(text, n):
+	# --frame-shape: one shape for every camera, or one per camera separated by commas
+	# ("1024x1280x1,1200x1920x1") -> n of them
+	return CameraShapes([FrameShape(t) for t in str(text).split(",") if t.strip()] or [FrameShape(text)], n)
 
 
 def FrameShape(text):
@@ -3713,7 +4004,15 @@ def Parser():
 	p.add_argument("--rings", default="", help="Or the rings' names, comma-separated, in camera order.")
 	p.add_argument("--model", default="random", choices=sorted(MODELS), help="See campy-live's help (python -m pydoc luc3d_live_pose.live).")
 	p.add_argument("--frame-shape", default="1024x1280x1", help="The frames' height x width x channels the model \
-		is made and warmed up for before the feed comes; a feed of another size has it made again.")
+		is made and warmed up for before the feed comes; a feed of another size has it made again. Cameras of \
+		different sizes: one per camera, separated by commas (1024x1280x1,1200x1920x1).")
+	p.add_argument("--camera-fit", default="model", choices=("model", "pixels"), help="Cameras of different \
+		sizes, each fitted into one frame for the model: model (the default) resizes each to the model's own \
+		frame size (its max_height and max_width), as sleap-nn does to every frame offline; pixels keeps each \
+		camera at its own pixels. Either way campy-live says each camera's scale.")
+	p.add_argument("--camera-scale", default="", help="Each camera's scale into the model's frame, separated by \
+		commas (1,1,0.5), or one for every camera: over --camera-fit. For a camera whose animals are more or \
+		fewer pixels than the model learned (another lens, distance or resolution).")
 	p.add_argument("--centroid", default="", help="--model sleap: the trained centroid model's folder.")
 	p.add_argument("--instance", default="", help="--model sleap: the trained centered-instance model's folder.")
 	p.add_argument("--centroid-threshold", type=float, default=0.2, help="--model sleap: centroid peak threshold.")

@@ -25,7 +25,7 @@ def click(viewer, c, X, button="left", release=True):
 	# A click on camera c's tile where it shows the world point X (release False: the button held)
 	from luc3d_live import liveview
 	cell = [cell for cell in viewer.cells if cell[0] == c][0]
-	scale, origin = viewer.ZoomOf(c).Window(viewer.frameShape, viewer.layout.tile, viewer.layout.scale)
+	scale, origin = viewer.Window(c)
 	x, y = liveview.Place(viewer.calibration[c].Project(np.asarray(X, float)), scale, origin)
 	key = viewer.Press(int(round(cell[2] + x)), int(round(cell[1] + y)), button)
 	if release:
@@ -152,7 +152,7 @@ def test_a_corner_clicked_can_be_dragged_where_it_should_be(tmp_path):
 	assert click(viewer, 0, off, release=False) is None and viewer.drag[:2] == ("corner", 0)
 	assert len(viewer.drawing[0]) == 4
 	cell = [cell for cell in viewer.cells if cell[0] == 0][0]
-	scale, origin = viewer.ZoomOf(0).Window(viewer.frameShape, viewer.layout.tile, viewer.layout.scale)
+	scale, origin = viewer.Window(0)
 	x, y = liveview.Place(cams[0].Project(np.array(BOX[1], float)), scale, origin)
 	viewer.Move(int(round(cell[2] + x)), int(round(cell[1] + y)))
 	viewer.Release()
@@ -200,7 +200,7 @@ def test_a_corners_cross_dragged_in_a_camera_is_that_corner_there(tmp_path):
 			click(viewer, c, X)
 	# Camera 2 has no corner: its crosses are where cameras 0 and 1 put them. Corner 3's, dragged a little
 	c, y0, x0, h, w = viewer.cells[2]
-	scale, origin = viewer.ZoomOf(2).Window(viewer.frameShape, viewer.layout.tile, viewer.layout.scale)
+	scale, origin = viewer.Window(2)
 	x, y = np.round(liveview.Place(cams[2].Project(np.array(BOX[2], float)), scale, origin) + [x0, y0]).astype(int)
 	viewer.Press(x, y)
 	assert viewer.drag[:3] == ("corner", 2, 2) and 2 not in viewer.drawing # nothing yet

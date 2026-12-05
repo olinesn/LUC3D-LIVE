@@ -2,7 +2,7 @@
 A live sorter's templates from a recording session (campy-ephys templates):
 the probe's bouts joined into one file, Kilosort 4 run on it in an
 environment of its own, then campy-ephys train on the result. On the
-ChronicRecord rig a session's SpikeGLX run has one file per bout (the
+ChronicRecord a session's SpikeGLX run has one file per bout (the
 Pico's gate: <run>_g0_t0, _t1, ...), and Kilosort and the trainer take one.
 
   campy-ephys templates --session <recording folder> --out <folder> --kilosort-python <its python>

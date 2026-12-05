@@ -622,8 +622,13 @@ class Layout:
 	"""
 
 	def __init__(self, n, frame_shape, size=(1800, 960), scale=None, panel_lines=8):
-		# panel_lines 0: no panel (the Qt window has its own, beside the view)
-		h, w = frame_shape[:2]
+		# panel_lines 0: no panel (the Qt window has its own, beside the view). frame_shape: the frames' (height,
+		# width), or each camera's (a list of them) when they differ: the tiles are then of the largest camera's
+		# shape, each other camera's frame in the middle of its tile at its own scale (Fit)
+		shapes = [tuple(frame_shape)] if not frame_shape or not isinstance(frame_shape[0], (tuple, list)) else \
+			[tuple(s) for s in frame_shape]
+		self.frame = max(shapes, key=lambda s: (s[0] * s[1], s[0]))[:2]
+		h, w = self.frame
 		def Fit(cols):
 			rows = -(-n // cols)
 			inGrid = n < rows * cols
@@ -650,6 +655,15 @@ class Layout:
 
 	def Cell(self, k):
 		return (k // self.cols) * self.tile[0], (k % self.cols) * self.tile[1]
+
+	def Fit(self, frame):
+		# The scale (x, y) at which a frame of shape (height, width) fits a tile whole: the tiles' own for frames
+		# of the tiles' shape, else the same in x and y, the frame in the middle of the tile
+		H, W = frame[:2]
+		if (H, W) == tuple(self.frame):
+			return self.scale
+		f = min(self.tile[0] / H, self.tile[1] / W)
+		return (f, f)
 
 
 # OpenCV's demosaicing code for each Bayer pixelFormatInput, to BGR. OpenCV names a pattern by the second row's
@@ -716,7 +730,11 @@ def Gray(img, shape, scale=None, origin=(0, 0), bgr=False):
 				img.shape[0] >= h - M[1, 2] and img.shape[1] >= w - M[0, 2]:
 			img = img[int(-M[1, 2]):int(-M[1, 2]) + h, int(-M[0, 2]):int(-M[0, 2]) + w] # one for one: as it is
 		else:
-			img = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+			# A frame that covers the tile: its edge pixels repeated for the interpolation's last half pixel; one
+			# that doesn't (a camera of another shape than the tile's, centred in it): black around it
+			covers = x0 > -1e-6 and y0 > -1e-6 and x0 + w / sx <= W + 1e-6 and y0 + h / sy <= H + 1e-6
+			img = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR,
+				borderMode=cv2.BORDER_REPLICATE if covers else cv2.BORDER_CONSTANT)
 	if img.ndim == 2:
 		return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 	if bgr:
@@ -757,6 +775,10 @@ class Zoom:
 		seen = np.array([w, h]) / scale
 		centre = np.array([W, H]) / 2.0 if self.centre is None else np.asarray(self.centre, float)
 		origin = np.clip(centre - seen / 2, 0, np.maximum(0, np.array([W, H]) - seen))
+		# A side the tile shows more of than the frame has (a camera of another shape than the tile's): the frame
+		# in the middle, black either side
+		wider = seen - np.array([W, H]) > 1e-6
+		origin = np.where(wider, (np.array([W, H]) - seen) / 2, origin)
 		if self.native:
 			origin = np.round(origin) # on the screen's pixels: none resampled
 		return scale, origin
@@ -1629,7 +1651,7 @@ class Viewer:
 		self.count = 0 # results shown
 		self.show2d = self.show3d = self.lines = True
 		self.zooms = {} # each camera's Zoom, by feed index
-		self.frameShape = None # the frames' (height, width), as last drawn
+		self.frameShapes = {} # each camera's frames' (height, width), as last drawn
 		self.panned = False # a camera's zoom changed since it was drawn
 		self.textOver = False # the window draws the text over the view (Qt's fonts): handed to it in words
 		self.words = None # the last view's text (Words), when textOver
@@ -1925,20 +1947,20 @@ class Viewer:
 	def FramePixel(self, cell, x, y):
 		# Where (x, y) of the view is on the frame of the camera tile cell (Place's inverse), or None
 		c, y0, x0, h, w = cell
-		if self.layout is None or self.frameShape is None:
+		if self.layout is None or c not in self.frameShapes:
 			return None
-		scale, origin = self.ZoomOf(c).Window(self.frameShape, self.layout.tile, self.layout.scale)
+		scale, origin = self.Window(c)
 		return tuple(float(v) for v in (np.array([x - x0, y - y0], float) + 0.5) / scale - 0.5 + origin)
 
 	def GrabCorner(self, x, y):
 		# While drawing: a press on a corner clicked in the tile at (x, y), or on its number, picks it up (Move drags
 		# it, as far from the mouse as it was). True if one was
 		cell = self.CellAt(x, y)
-		if cell is None or self.layout is None or self.frameShape is None:
+		if cell is None or self.layout is None or cell[0] not in self.frameShapes:
 			return False
 		c, y0, x0, h, w = cell
 		points = self.drawing.get(c, [])
-		scale, origin = self.ZoomOf(c).Window(self.frameShape, self.layout.tile, self.layout.scale)
+		scale, origin = self.Window(c)
 		best, near, at, cross = None, CAGE_GRAB_PX, None, False
 		for k, point in enumerate(points):
 			if point is None:
@@ -2334,7 +2356,13 @@ class Viewer:
 		# The view's size, width x height: its window's (drawn at its own pixels: never stretched), or --size
 		return self.windowSize or self.args.size
 
+	def Window(self, c):
+		# Camera c's tile: its zoom's scale and origin, its frames fitted to the tile at their own shape
+		shape = self.frameShapes[c]
+		return self.ZoomOf(c).Window(shape, self.layout.tile, self.layout.Fit(shape))
+
 	def Layout(self, shape):
+		# shape: the frames' (height, width, ...), or each shown camera's when they differ
 		key = (len(self.Shown()) + self.Showing3D(), shape, self.Size(), self.args.scale, self.PanelLines())
 		if key != self.layoutKey:
 			self.layoutKey = key
@@ -2369,9 +2397,11 @@ class Viewer:
 	def Compose(self, frames, row):
 		start = time.perf_counter()
 		self.words = Words(self.measure) if self.textOver else None
-		self.frameShape = frames[0].image.shape[:2]
 		shown = self.Shown()
-		layout = self.Layout(frames[0].image.shape)
+		for c, frame in zip(shown, frames):
+			self.frameShapes[c] = frame.image.shape[:2]
+		shapes = tuple(frame.image.shape[:2] for frame in frames)
+		layout = self.Layout(shapes[0] if len(set(shapes)) == 1 else shapes)
 		# The view in the middle of the window's image: where things are (cells, sceneCell) is in the
 		# window's image, the layout's cells in the view
 		full = self.Canvas(layout.size)
@@ -2392,7 +2422,7 @@ class Viewer:
 			words = self.words.Tile(("camera", k), y + oy, x + ox, *layout.tile) if self.words is not None else None
 			# Zoomed: the part of the frame shown, cut out before it is scaled, and the drawing on it
 			zoom = self.ZoomOf(c)
-			scale, origin = zoom.Window(frame.image.shape, layout.tile, layout.scale)
+			scale, origin = zoom.Window(frame.image.shape, layout.tile, layout.Fit(frame.image.shape))
 			image, bgr = Colours(frame.image, self.pixelFormats[c] if c < len(self.pixelFormats) else "")
 			tile = Gray(image, layout.tile, scale, origin, bgr=bgr)
 			if c in self.lost: # its last frame, not live: dimmed, and said across it
@@ -2572,11 +2602,12 @@ class Viewer:
 
 	def ZoomCamera(self, c, factor, at=None):
 		# Camera c's tile zoomed factor times (< 1: out), about its pixel at (x, y) (default: its middle)
-		if self.layout is None or self.frameShape is None:
+		if self.layout is None or c not in self.frameShapes:
 			return
 		h, w = self.layout.tile
-		self.ZoomOf(c).About(factor, (w / 2, h / 2) if at is None else np.asarray(at) + 0.5, self.frameShape,
-			self.layout.tile, self.layout.scale) # (the mouse's pixel, from the tile's edge)
+		shape = self.frameShapes[c]
+		self.ZoomOf(c).About(factor, (w / 2, h / 2) if at is None else np.asarray(at) + 0.5, shape,
+			self.layout.tile, self.layout.Fit(shape)) # (the mouse's pixel, from the tile's edge)
 		self.panned = True
 
 	def ZoomKey(self, key):
@@ -2594,8 +2625,9 @@ class Viewer:
 		elif key == ord(")"):
 			on = not all(self.ZoomOf(c).native for c in self.Shown())
 			for c in self.Shown():
-				self.ZoomOf(c).Native(on, *((self.frameShape, self.layout.tile, self.layout.scale)
-					if self.layout is not None and self.frameShape is not None else ()))
+				shape = self.frameShapes.get(c)
+				self.ZoomOf(c).Native(on, *((shape, self.layout.tile, self.layout.Fit(shape))
+					if self.layout is not None and shape is not None else ()))
 		else:
 			return False
 		self.panned = True
@@ -2669,7 +2701,9 @@ class Viewer:
 			if camera not in [cell[0] for cell in self.cells] or self.layout is None:
 				self.drag = None
 			elif (x, y) != (x0, y0) and zoom.Zoomed():
-				zoom.Pan(x - x0, y - y0, self.frameShape, self.layout.tile, self.layout.scale)
+				shape = self.frameShapes.get(camera)
+				if shape is not None:
+					zoom.Pan(x - x0, y - y0, shape, self.layout.tile, self.layout.Fit(shape))
 				self.drag = (button, (x, y), camera)
 				self.panned = True
 		elif self.drag is not None and self.drag[0] in ("turn", "move"):
