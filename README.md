@@ -69,10 +69,12 @@ pip install -e ./LUC3D-LIVE/modules/ephys                      # where campy-eph
 luc3d-live register                                            # once in each environment with modules
 ```
 
-The core also installs [aravis-cameras](https://github.com/olinesn/aravis-cameras), the library campy reads FLIR
-cameras with through open-source Aravis (no Spinnaker needed), from git at the same tag campy pins.
+The core needs [aravis-cameras](https://github.com/olinesn/aravis-cameras), the library campy reads FLIR cameras
+with through open-source Aravis (no Spinnaker needed). campy installs it from git; it isn't on PyPI.
 
-In the inference environment, install campy with `--no-deps` (its camera drivers aren't needed there), and PyTorch
+In the inference environment, install campy with `--no-deps` (its camera drivers aren't needed there), so install
+aravis-cameras there first, at the tag campy's `setup.py` names (`pip install "aravis-cameras @
+git+https://github.com/olinesn/aravis-cameras@v0.1.3"`), and PyTorch
 and sleap-nn for your GPU (NVIDIA CUDA, AMD ROCm, Intel XPU or a Jetson). campy's
 [live tracking guide](https://github.com/olinesn/campy/blob/dev/docs/live-tracking.md) covers the two environments
 and each kind of GPU.
