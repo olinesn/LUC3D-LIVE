@@ -18,6 +18,10 @@ setup(
 		# alerts (notify). Install campy first, from its repository (README.md): the "campy" on PyPI is another
 		# package, older than 2.9, and pip won't take it in its place
 		"campy>=2.9",
+		# The cameras without their makers' software (github.com/olinesn/aravis-cameras), as campy uses them. From git
+		# like campy's own requirement, at the same tag as campy's setup.py, so the two always agree; installed here
+		# too because the inference environment takes campy with --no-deps
+		"aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.3",
 		"numpy",
 		"opencv-python-headless",
 	],
