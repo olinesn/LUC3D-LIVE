@@ -79,7 +79,7 @@ and each kind of GPU. Since campy's requirements aren't installed there, install
 the tag campy's `setup.py` names:
 
 ```bash
-pip install "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.3"
+pip install "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.4"
 ```
 
 ## Documentation
