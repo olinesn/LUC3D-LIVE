@@ -1,0 +1,311 @@
+"""Camera units (gpu.py --unit): two rig sides, each with its own cameras, frame numbers and clock (one 300 ms ahead,
+one 250 ms behind), into one GPU side over TCP on loopback, with a stand-in for campy-live that pairs the cameras by
+host time. Checks each unit's clock is learnt, every frame's stamped number reads back after decoding, the sets pair
+across units, each unit gets the rows back matched to its own sets and on its own clock, a unit that drops comes back
+with a new stream, and camera names two units share are refused. And the stream codecs on their own: one packet a
+frame, each decoded as soon as it comes, a keyframe at each start."""
+
+import json, os, subprocess, sys, threading, time
+
+import numpy as np
+import pytest
+
+from luc3d_feeds import clock, livefeed, liveresults
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_remote_bridge import FreePort, Proxy # noqa: E402
+
+SHAPE = (64, 256, 1) # 256 wide: the stamp's 32 blocks of 8 px
+
+
+def Picture(frame, slot, shape=SHAPE):
+	"""Camera slot's frame: a level, a bar that moves, and the frame's number stamped in its corner."""
+	from luc3d_live_remote import stream
+	img = np.full(shape, (frame * 7 + slot * 31) % 200 + 20, np.uint8)
+	x = (frame * 3) % (shape[1] - 16)
+	img[24:56, x:x + 16] = 230
+	stream.Stamp(img[:, :, 0], frame)
+	return img
+
+
+def StreamTools(encoder="ffmpeg"):
+	"""Skips unless this computer can run the stream codecs: PyAV, campy's encoder settings, and ffmpeg 6.1 or newer
+	(or, for gst, GStreamer's bindings in the system's Python and a Jetson's encoder)."""
+	try:
+		import av # noqa: F401
+		from campy import writer # noqa: F401
+	except ImportError as e:
+		pytest.skip("no {}".format(e.name))
+	from luc3d_live_remote import stream
+	if encoder == "gst":
+		probe = "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None); " \
+			"assert Gst.ElementFactory.find('nvv4l2h265enc')"
+		if not os.path.exists("/usr/bin/python3") or subprocess.run(["/usr/bin/python3", "-c", probe],
+				capture_output=True).returncode:
+			pytest.skip("no Jetson encoder (nvv4l2h265enc) through the system's Python")
+		return
+	try:
+		exe = stream.Ffmpeg()
+	except SystemExit as e:
+		pytest.skip(str(e))
+	v = stream.FfmpegVersion(exe)
+	if v is None or v < stream.MIN_FFMPEG:
+		pytest.skip("ffmpeg {} at {}: the stream codecs need 6.1 or newer".format(v, exe))
+
+
+def NalTypes(packet, codec):
+	"""The NAL unit types in an Annex-B packet."""
+	out, i, b = [], 0, bytes(packet)
+	while True:
+		i = b.find(b"\x00\x00\x01", i)
+		if i < 0 or i + 3 >= len(b):
+			return out
+		h = b[i + 3]
+		out.append((h >> 1) & 0x3F if codec == "hevc" else h & 0x1F)
+		i += 3
+
+
+@pytest.mark.parametrize("name,encoder", [("hevc", "ffmpeg"), ("h264", "ffmpeg"), ("hevc", "gst")])
+def test_stream_codec_round_trip(name, encoder):
+	"""One packet a frame, in order; each frame decoded from its own packet, stamp and pixels intact; a keyframe
+	first, and again first after the encoders start again (a new connection) with a new decoder. gst: campy's
+	chain for a Jetson camera (stream.JetsonChain), on a Jetson only."""
+	StreamTools(encoder)
+	from luc3d_live_remote import codec, wire
+	keyframe = (19, 20) if name == "hevc" else (5,)
+	shape = SHAPE if encoder == "ffmpeg" else (256, 320, 1) # the Jetson's encoder: frames of at least 145 x 49
+	c = codec.Codec(name, quality=18, stream_options=dict(encoder=encoder))
+	frames = 40
+	try:
+		for run in range(2):
+			c.Start([shape, shape], 60, ["a", "b"])
+			d = codec.Decoder(threads=1)
+			for k in range(1, frames + 1):
+				imgs = [Picture(k, 0, shape), Picture(k, 1, shape)]
+				packets = c.Encode(imgs, [k, k], timeout=20)
+				for cam, (img, p) in enumerate(zip(imgs, packets)):
+					types = NalTypes(p, name)
+					if k == 1:
+						assert any(t in keyframe for t in types), (run, types)
+					else:
+						assert not any(t in keyframe for t in types), (run, k, types) # --keyint 60
+					got = d._Decode((wire.CODECS[name], p, shape, np.uint8, cam))
+					assert got is not None, "frame {} not out from its own packet (run {})".format(k, run)
+					from luc3d_live_remote import stream
+					assert stream.ReadStamp(got[:, :, 0]) == k
+					err = np.abs(got[8:].astype(int) - img[8:].astype(int)).mean()
+					assert err < 3, (k, err)
+	finally:
+		c.Reset()
+
+
+def UnitFeed(units, frames, fps, events_file, ready_units):
+	"""Writes each unit's rings: frame k of every camera of every unit at one host time (as cameras triggered
+	together), each unit numbering its frames its own way (+1000 a unit). Starts once the GPU side has every unit."""
+	writers = []
+	for u, tag in enumerate(units):
+		writers.append([livefeed.RingWriter(livefeed.RingName(tag, c), SHAPE, np.uint8, frameRate=fps, camera=c,
+			cameraName="u{}cam{}".format(u, c)) for c in range(2)])
+
+	def Run():
+		t_end = time.monotonic() + 30
+		while time.monotonic() < t_end:
+			if os.path.exists(events_file) and open(events_file).read().count('"kind": "unit"') >= ready_units:
+				break
+			time.sleep(0.02)
+		time.sleep(0.5) # their clocks: the first PONGs
+		t0 = time.monotonic()
+		for k in range(1, frames + 1):
+			while time.monotonic() < t0 + k / fps:
+				time.sleep(0.0005)
+			t = clock.HostNs()
+			for u, ws in enumerate(writers):
+				for c, w in enumerate(ws):
+					n = k + 1000 * u
+					w.Write(Picture(n, 2 * u + c), n, t, k / fps)
+		time.sleep(0.6)
+		for ws in writers:
+			for w in ws:
+				w.Close()
+	th = threading.Thread(target=Run, daemon=True)
+	th.start()
+	return th
+
+
+def Unit(tag, port, out, codec, offset_ms, name):
+	args = [sys.executable, "-m", "luc3d_live_remote", "rig", "--feed", tag, "--cameras", "2", "--listen",
+		"127.0.0.1:{}".format(port), "--codec", codec, "--out", str(out), "--wait-sec", "20", "--deadline-ms", "1000",
+		"--unit-name", name, "--clock-offset-ms", str(offset_ms)]
+	if codec != "raw":
+		args += ["--quality", "18"]
+	return subprocess.Popen(args, stdout=open(str(out) + ".console.txt", "w"), stderr=subprocess.STDOUT)
+
+
+def Watch(name, seen, t_max=40):
+	res = None
+	t_end = time.monotonic() + t_max
+	while time.monotonic() < t_end:
+		if res is None:
+			try:
+				res = liveresults.Results(liveresults.RingName(name))
+			except (FileNotFoundError, ValueError):
+				time.sleep(0.01)
+				continue
+		for n in range(max(1, res.Latest() - res.slots + 1), res.Latest() + 1):
+			if n not in seen:
+				row = res.Read(n)
+				if row is not None:
+					seen[n] = row
+		if res.Ended():
+			return
+		time.sleep(0.002)
+
+
+@pytest.mark.parametrize("codec", ["raw", "hevc"])
+def test_units_join(tmp_path, codec, monkeypatch):
+	"""Two units, each 2 cameras, own frame numbers and own clock, into one GPU side; with hevc, the second unit's
+	connection is cut mid-recording and comes back with new streams."""
+	if codec != "raw":
+		StreamTools()
+	monkeypatch.setenv("PYTHONPATH", HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
+	from luc3d_live_remote import gpu
+	tag = "u{}{}".format(os.getpid() % 10000, codec[0])
+	offsets = [300.0, -250.0]
+	cut = codec != "raw"
+	fps, frames = 60, 300
+	ports = [FreePort(), FreePort()]
+	proxy = Proxy(ports[1]) if cut else None
+	gpuOut = tmp_path / "gpu"
+	units = ["{}x{}".format(tag, u) for u in range(2)]
+	feeder = UnitFeed(units, frames, fps, str(gpuOut / "gpu-events.jsonl"), 2)
+	procs = [Unit(units[u], ports[u], tmp_path / "unit{}".format(u), codec, offsets[u], "unit{}".format(u))
+		for u in range(2)]
+	reach = [ports[0], proxy.port if cut else ports[1]]
+	g = threading.Thread(target=gpu.Main, args=(["--unit", "tcp:127.0.0.1:{}#2".format(reach[0]),
+		"--unit", "tcp:127.0.0.1:{}#2".format(reach[1]), "--cameras", "4", "--prefix", tag + "g",
+		"--out", str(gpuOut), "--live-module", "fake_live", "--until", "45", "--check-stamps", "--", "--pair", "host"],),
+		daemon=True)
+	g.start()
+	seen = {}
+	w = threading.Thread(target=Watch, args=(tag + "g", seen), daemon=True)
+	w.start()
+	if cut:
+		def Cut():
+			t_end = time.monotonic() + 30
+			while time.monotonic() < t_end:
+				if os.path.exists(gpuOut / "gpu-events.jsonl") and \
+						open(gpuOut / "gpu-events.jsonl").read().count('"kind": "unit"') >= 2:
+					break
+				time.sleep(0.02)
+			time.sleep(0.5 + 2.0)
+			proxy.Cut()
+		threading.Thread(target=Cut, daemon=True).start()
+	try:
+		for p in procs:
+			p.wait(60)
+	finally:
+		for p in procs:
+			if p.poll() is None:
+				p.kill()
+		if proxy:
+			proxy.Close()
+	feeder.join(5)
+	g.join(30)
+	w.join(5)
+
+	gs = json.load(open(gpuOut / "gpu-summary.json"))
+	for u, us in enumerate(gs["units"]):
+		c = us["counts"]
+		# Each unit's clock, learnt from its PONGs: its offset (here, on one computer, the one it was given)
+		assert abs(us["clock"]["offset_ms"] - offsets[u]) < 5, us["clock"]
+		assert c["sets"] >= 100, c
+		# Every frame decoded from its own packet, and the right one
+		assert c["frames_without_picture"] == 0, c
+		assert c["stamps_wrong"] == 0 and c["stamps_checked"] >= 2 * c["sets"], c
+	if cut:
+		assert gs["units"][1]["counts"]["connections"] >= 2, gs["units"][1]
+		events = [json.loads(line) for line in open(gpuOut / "gpu-events.jsonl")]
+		assert sum(e["kind"] == "unit" and e.get("unit") == "unit1" for e in events) >= 2
+
+	# The sets pair across units by host time: the same trigger's frame from each, their host times together
+	fake = json.load(open(str(gpuOut / "campy-live") + ".fake.json"))
+	assert fake["rows"] >= 150, fake
+	assert len(seen) >= 150
+	for row in seen.values():
+		own = [int(x) for x in row["cam_frame"]]
+		k = [own[0], own[1], own[2] - 1000, own[3] - 1000]
+		assert len(set(k)) == 1, own
+		host = [int(x) for x in row["host_ns"]]
+		assert (max(host) - min(host)) / 1e6 < 5, host
+		if codec == "raw":
+			assert [float(x) for x in row["mean"]] == [float(Picture(own[s], s).mean()) for s in range(4)]
+
+	for u in range(2):
+		s = json.load(open(tmp_path / "unit{}".format(u) / "rig-summary.json"))
+		c = s["counts"]
+		assert c["published_remote"] >= 0.7 * c["sets_sent"], c
+		assert c["encoder_failures"] == 0, c
+		# Rows back on the unit's own clock: timed from its own set, and from the set's last frame on any unit
+		assert 0 < s["frame_to_row_ms"]["remote"]["p50"] < 300, s["frame_to_row_ms"]
+		assert 0 < s["set_to_row_ms"]["p50"] < 300, s["set_to_row_ms"]
+		# Each row matched to one of the unit's own sets (its own frame numbers)
+		sent = np.genfromtxt(tmp_path / "unit{}".format(u) / "rig-sets.csv", delimiter=",", names=True)["set"]
+		rows = np.genfromtxt(tmp_path / "unit{}".format(u) / "rig-rows.csv", delimiter=",", names=True, dtype=None,
+			encoding=None)
+		remote = rows["frame"][rows["source"] == "remote"]
+		assert np.isin(remote, sent).mean() >= 0.95, (u, remote[:5], sent[:5])
+		assert remote.min() > 1000 * u
+
+
+def test_units_with_one_camera_name_refused(tmp_path, monkeypatch):
+	"""Two units whose cameras have the same names: the second is refused (campy-live would take its cameras for the
+	first's) and told why, and the first's sets go on."""
+	monkeypatch.setenv("PYTHONPATH", HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
+	from luc3d_live_remote import gpu
+	tag = "d{}".format(os.getpid() % 10000)
+	ports = [FreePort(), FreePort()]
+	units = ["{}x{}".format(tag, u) for u in range(2)]
+	writers = [[livefeed.RingWriter(livefeed.RingName(t, c), SHAPE, np.uint8, frameRate=60, camera=c,
+		cameraName="cam{}".format(c)) for c in range(2)] for t in units]
+	procs = [Unit(units[u], ports[u], tmp_path / "unit{}".format(u), "raw", 0, "unit{}".format(u)) for u in range(2)]
+	gpuOut = tmp_path / "gpu"
+	g = threading.Thread(target=gpu.Main, args=(["--unit", "tcp:127.0.0.1:{}#2".format(ports[0]),
+		"--unit", "tcp:127.0.0.1:{}#2".format(ports[1]), "--cameras", "4", "--prefix", tag + "g",
+		"--out", str(gpuOut), "--live-module", "fake_live", "--until", "8"],), daemon=True)
+	g.start()
+	try:
+		t0 = time.monotonic()
+		for k in range(1, 241):
+			while time.monotonic() < t0 + 1 + k / 60:
+				time.sleep(0.0005)
+			t = clock.HostNs()
+			for ws in writers:
+				for c, w in enumerate(ws):
+					w.Write(Picture(k, c), k, t, k / 60)
+		time.sleep(0.6)
+		for ws in writers:
+			for w in ws:
+				w.Close()
+		for p in procs:
+			p.wait(60)
+	finally:
+		for p in procs:
+			if p.poll() is None:
+				p.kill()
+	g.join(30)
+	events = [json.loads(line) for line in open(gpuOut / "gpu-events.jsonl")]
+	refused = [e for e in events if e["kind"] == "refused"]
+	assert refused and "cam0" in refused[0]["reason"], refused
+	units_served = {e.get("unit") for e in events if e["kind"] == "unit"}
+	assert len(units_served) == 1, units_served
+	served = units_served.pop()
+	other = "unit1" if served == "unit0" else "unit0"
+	# (No rows: the stand-in campy-live waits for all 4 cameras' rings)
+	gs = {us["name"]: us["counts"] for us in json.load(open(gpuOut / "gpu-summary.json"))["units"]}
+	assert gs[served]["sets"] >= 100, gs
+	assert gs[other]["sets"] == 0, gs
+	byes = [json.loads(line) for line in open(tmp_path / other / "rig-events.jsonl")]
+	assert any(e["kind"] == "gpu says bye" and "another unit's" in e.get("why", "") for e in byes)
+	# Refused again (it connects again) without a flood of attempts: backing off
+	assert len(refused) <= 8, len(refused)

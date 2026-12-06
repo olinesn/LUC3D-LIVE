@@ -1,0 +1,282 @@
+"""
+Video streams for camera units: each camera's frames go out as one
+low-latency HEVC (or H.264) stream instead of a JPEG per frame, ~35x fewer
+bytes. No B-frames and no lookahead, so the encoder gives back each frame's
+packet as soon as it has the frame, and the decoder shows each frame as soon
+as it has its packet. The connection is TCP (or ssh over TCP), which loses
+nothing, so the stream never breaks: a frame the unit skips (never queue) is
+simply not in it. Each new connection starts new encoders, whose first frame
+is a keyframe, and new decoders on the GPU side.
+
+The encoder is a separate process with one contract, whatever runs inside:
+raw frames in on stdin; the encoded stream out on stdout; and for each
+packet, as it is written, a line "LIVEPKT <n> <bytes>" on stderr (other
+lines there are its messages). The sizes cut the stream into frames exactly,
+with no wait for the next frame's start code.
+
+- ffmpeg (EncoderCommand): campy's own encoder settings (campy.writer
+  EncoderArgs, as a recording uses: libx265/libx264 on the CPU, hevc_vaapi
+  on AMD and Intel graphics and the Q8B's VA-API driver, NVENC), made
+  low-latency, with -stats_mux_pre writing the sizes (ffmpeg 6.1 or newer).
+- GStreamer (gst_encode.py), where ffmpeg has no hardware encoder that
+  works: the Jetson's nvv4l2h265enc, with campy's own settings for it
+  (campy.writer JetsonEncoderArgs, gpuMake "jetson"), made low-latency.
+
+Frames are full range (0-255, colorRange "full"): the decoder's Y plane is
+the camera's own gray levels again.
+"""
+
+import collections, os, queue, shutil, subprocess, sys, threading, time
+
+import numpy as np
+
+from luc3d_live_remote import wire
+
+TAG = b"LIVEPKT "
+MIN_FFMPEG = (6, 1) # -stats_mux_pre
+
+
+def Ffmpeg(path=""):
+	"""The ffmpeg to run: path, else the system's (where its hardware encoders are), else imageio-ffmpeg's."""
+	if path:
+		return path
+	found = shutil.which("ffmpeg")
+	if found:
+		return found
+	try:
+		import imageio_ffmpeg
+		return imageio_ffmpeg.get_ffmpeg_exe()
+	except Exception:
+		raise SystemExit("no ffmpeg: install it, or imageio-ffmpeg, or give --ffmpeg")
+
+
+def FfmpegVersion(exe):
+	try:
+		out = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=30).stdout
+	except Exception:
+		return None
+	import re
+	m = re.match(r"ffmpeg version n?(\d+)\.(\d+)", out)
+	return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def EncoderCommand(ffmpeg, shape, fps, codec="hevc", quality=26, gpu_make="", gpu_id=0,
+		vaapi_device="/dev/dri/renderD128", keyint=60):
+	"""(ffmpeg command, environment) encoding gray frames of shape (h, w, 1) from stdin to stdout as codec ("hevc"
+	or "h264"), with campy's settings for gpu_make ("" for the CPU, "vaapi", "nvidia", "intel", "amd") at quality
+	(CRF on the CPU, QP on the GPUs), made low-latency."""
+	os.environ.setdefault("IMAGEIO_FFMPEG_EXE", ffmpeg) # campy picks its NV12 workaround by this ffmpeg's version
+	from campy import writer
+	h, w = int(shape[0]), int(shape[1])
+	cam = {"pixelFormatInput": "gray", "pixelFormatOutput": "yuv420p", "codec": "h265" if codec == "hevc" else "h264",
+		"quality": int(quality), "preset": "None", "gpuID": int(gpu_id) if gpu_make else -1,
+		"gpuMake": gpu_make or "none", "vaapiDevice": vaapi_device, "frameRate": float(fps), "frameWidth": w,
+		"frameHeight": h, "keyframeInterval": "None", "colorRange": "full", "denoise": "None", "videoFilename": ""}
+	e = writer.EncoderArgs(cam)
+	out = list(e["output_params"])
+	if not gpu_make:
+		# The recording's CPU settings hold frames back (B-frames, lookahead): none here
+		out += ["-preset", "ultrafast", "-tune", "zerolatency", "-bf:v", "0"]
+		if e["codec"] == "libx265":
+			out += ["-x265-params", "open-gop=0:log-level=error"]
+	elif gpu_make == "vaapi":
+		out += ["-async_depth", "1"] # one frame in the encoder at a time: its packet comes back before the next
+	if keyint:
+		out += ["-g", str(int(keyint))]
+	cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats",
+		"-f", "rawvideo", "-pix_fmt", "gray", "-s", "{}x{}".format(w, h), "-framerate", str(fps)] + \
+		list(e["input_params"]) + ["-i", "pipe:0", "-c:v", e["codec"]]
+	if e["pix_fmt_out"] != "vaapi":
+		cmd += ["-pix_fmt", e["pix_fmt_out"]]
+	cmd += out + ["-fps_mode", "passthrough", "-flush_packets", "1",
+		"-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", TAG.decode() + "{n} {size}",
+		"-f", "hevc" if codec == "hevc" else "h264", "pipe:1"]
+	env = dict(os.environ)
+	env.update(e.get("env") or {})
+	return cmd, env
+
+
+def JetsonChain(shape, fps, codec="hevc", quality=26, keyint=60):
+	"""campy's own GStreamer chain for a Jetson camera (campy.writer JetsonEncoderArgs, as a recording encodes), from
+	its frame parser to its stream parser, made low-latency (no B-frames, the encoder's clocks up, a keyframe every
+	keyint frames); None with a campy that has none."""
+	try:
+		from campy import writer
+	except ImportError:
+		return None
+	if not hasattr(writer, "JetsonEncoderArgs"):
+		return None
+	h, w = int(shape[0]), int(shape[1])
+	cam = {"pixelFormatInput": "gray", "pixelFormatOutput": "yuv420p", "codec": "h265" if codec == "hevc" else "h264",
+		"quality": int(quality), "preset": "None", "gpuID": 0, "gpuMake": "jetson", "frameRate": float(fps),
+		"frameWidth": w, "frameHeight": h, "keyframeInterval": "None", "colorRange": "full", "denoise": "None",
+		"videoFilename": ""}
+	e = writer.JetsonEncoderArgs(cam)
+	chain = list(e["gst"])
+	chain = chain[chain.index("rawvideoparse"):] # campy's source reads a file descriptor; gst_encode.py's, the frames
+	while chain and chain[-1] == "!":
+		chain.pop()
+	k = chain.index(e["codec"]) + 1
+	while k < len(chain) and chain[k] != "!":
+		k += 1
+	extra = ["maxperf-enable=1", "num-B-Frames=0"]
+	if keyint:
+		extra += ["iframeinterval={}".format(int(keyint)), "idrinterval={}".format(int(keyint))]
+	return chain[:k] + extra + chain[k:]
+
+
+def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=60, python=""):
+	"""The GStreamer helper (gst_encode.py), run by a Python that has GStreamer's bindings (gi): the system's. With
+	campy's Jetson settings when this campy has them (and no other encoder is asked for)."""
+	h, w = int(shape[0]), int(shape[1])
+	py = python or "/usr/bin/python3"
+	helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gst_encode.py")
+	cmd = [py, helper, "--width", str(w), "--height", str(h), "--fps", str(fps), "--codec", codec,
+		"--quality", str(quality), "--keyint", str(int(keyint))]
+	chain = None if encoder else JetsonChain(shape, fps, codec, quality, keyint)
+	if chain:
+		cmd += ["--chain", " ".join(chain)]
+	elif encoder:
+		cmd += ["--encoder", encoder]
+	return cmd, dict(os.environ)
+
+
+class Encoder:
+	"""One camera's encoder process. Put(frame, meta) sends a frame; Get() gives (meta, packet bytes, done ns) for
+	the frames in the order put (one packet a frame: no B-frames, passthrough), or None if it ended."""
+
+	def __init__(self, cmd, env=None, name="", say=print, now=time.monotonic_ns):
+		self.name, self.say, self.now = name, say, now
+		self.cmd = cmd
+		self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+			env=env, bufsize=0)
+		self.pending = collections.deque() # meta of frames put, in order
+		self.out = queue.Queue()
+		self.errors = collections.deque(maxlen=20)
+		self.sizes = queue.Queue()
+		self.lock = threading.Lock()
+		self.ended = False
+		threading.Thread(target=self._Err, daemon=True).start()
+		threading.Thread(target=self._Out, daemon=True).start()
+
+	def _Err(self):
+		# The sizes, and anything else the encoder says
+		f = self.proc.stderr
+		buf = b""
+		while True:
+			try:
+				chunk = f.read(65536)
+			except (OSError, ValueError):
+				chunk = b""
+			if not chunk:
+				self.sizes.put(None)
+				return
+			buf += chunk
+			while b"\n" in buf:
+				line, buf = buf.split(b"\n", 1)
+				if line.startswith(TAG):
+					parts = line[len(TAG):].split()
+					self.sizes.put(int(parts[1]))
+				elif line.strip():
+					self.errors.append(line.decode("utf-8", "replace")[:300])
+
+	def _Out(self):
+		f = self.proc.stdout
+		try:
+			while True:
+				n = self.sizes.get()
+				if n is None:
+					break
+				buf = bytearray(n)
+				view = memoryview(buf)
+				got = 0
+				while got < n:
+					k = f.readinto(view[got:])
+					if not k:
+						raise EOFError
+					got += k
+				with self.lock:
+					meta = self.pending.popleft() if self.pending else None
+				self.out.put((meta, bytes(buf), self.now()))
+		except (EOFError, OSError, ValueError):
+			pass
+		self.ended = True
+		self.out.put(None)
+
+	def Put(self, frame, meta):
+		with self.lock:
+			self.pending.append(meta)
+		try:
+			self.proc.stdin.write(memoryview(np.ascontiguousarray(frame)).cast("B"))
+		except (BrokenPipeError, OSError, ValueError):
+			self.ended = True
+			raise RuntimeError("{}'s encoder ended: {}".format(self.name, self.Why()))
+
+	def Get(self, timeout=None):
+		try:
+			item = self.out.get(timeout=timeout)
+		except queue.Empty:
+			return None
+		if item is None:
+			self.out.put(None)
+		return item
+
+	def Why(self):
+		return " | ".join(self.errors) if self.errors else "exit code {}".format(self.proc.poll())
+
+	def Close(self):
+		try:
+			self.proc.stdin.close()
+		except OSError:
+			pass
+		try:
+			self.proc.wait(2)
+		except subprocess.TimeoutExpired:
+			self.proc.kill()
+			self.proc.wait(5)
+
+
+class Decoder:
+	"""One camera's decoder (PyAV, software). Decode(packet) gives the frame's gray levels as (h, w, 1) uint8, or
+	None while it waits for a keyframe (a stream joined midway: never, as each connection starts with one)."""
+
+	def __init__(self, codec_code, shape, threads=0):
+		import av
+		self.av = av
+		self.shape = tuple(shape)
+		name = "hevc" if codec_code == wire.HEVC else "h264"
+		self.ctx = av.CodecContext.create(name, "r")
+		# Slice (WPP) threads only: frame threads would hold frames back
+		self.ctx.thread_type = "SLICE"
+		self.ctx.thread_count = int(threads)
+		try:
+			self.ctx.flags |= av.codec.context.Flags.low_delay
+		except Exception:
+			pass
+		self.buf = np.empty(self.shape, np.uint8)
+
+	def Decode(self, packet):
+		frames = self.ctx.decode(self.av.Packet(bytes(packet)))
+		if not frames:
+			return None
+		f = frames[-1]
+		y = f.planes[0]
+		h, w = self.shape[0], self.shape[1]
+		a = np.frombuffer(y, np.uint8).reshape(-1, y.line_size)[:h, :w]
+		self.buf[:, :, 0] = a
+		return self.buf
+
+
+def Stamp(img, number):
+	"""Writes number (32 bits) into the frame's top-left corner as 32 blocks of 8 x 8 pixels, white for 1, so the
+	GPU side can read back which frame it decoded (ReadStamp), through any lossy codec at the qualities used."""
+	for b in range(32):
+		img[0:8, b * 8:(b + 1) * 8] = 255 if (int(number) >> b) & 1 else 0
+
+
+def ReadStamp(img):
+	v = 0
+	for b in range(32):
+		if img[2:6, b * 8 + 2:b * 8 + 6].mean() > 127:
+			v |= 1 << b
+	return v
