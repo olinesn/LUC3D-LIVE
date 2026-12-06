@@ -68,8 +68,13 @@ def test_rows_come_back(tmp_path, codec, monkeypatch):
 	feeder.join(5)
 	g.join(30)
 	summary = json.load(open(tmp_path / "rig" / "rig-summary.json"))
-	assert summary["counts"]["sets_sent"] >= 100, summary["counts"]
-	assert summary["counts"]["published_remote"] >= 90, summary["counts"]
+	c = summary["counts"]
+	# Each of the 120 sets was sent or skipped on purpose: the rig side never queues, so a slow computer skips more
+	# (a Windows runner beside 3 other test workers sent 63 and 88)
+	assert c["sets_sent"] + c["sets_skipped_busy"] >= 110, c
+	assert c["sets_sent"] >= 30, c
+	# Every set sent came back as a row, but for the last few still in campy-live's hands as the recording ended
+	assert c["published_remote"] >= 0.9 * c["sets_sent"], c
 	rows = np.genfromtxt(tmp_path / "rig" / "rig-rows.csv", delimiter=",", names=True, dtype=None, encoding=None)
 	assert np.all(rows["frame_to_row_ms"] < 1000)
 	gs = json.load(open(tmp_path / "gpu" / "gpu-summary.json"))

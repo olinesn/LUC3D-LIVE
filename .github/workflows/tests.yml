@@ -96,12 +96,13 @@ jobs:
           luc3d-live modules
       - name: Test
         # As campy's CI: 6 workers (4 on Windows, where clock-timed tests missed deadlines at 6), work stealing;
-        # the heavy tests (numba's spike sorting, OpenCV's cage pictures) after, apart; the viewer's 100 fps test alone
+        # the heavy tests (numba's spike sorting, OpenCV's cage pictures) after, apart; the clock-timed tests alone (the
+        # viewer's 100 fps, the remote module's 50 ms deadline)
         run: |
           python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
       - name: Test (CPU-heavy, apart)
         if: success() || failure()
         run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
-      - name: Test (the viewer's 100 fps test, alone)
+      - name: Test (the clock-timed tests, alone)
         if: success() || failure()
         run: python -m pytest -q -rs --durations=10 -m alone tests

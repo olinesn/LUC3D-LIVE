@@ -450,11 +450,14 @@ class Rig:
 		fr = float(self.cams.readers[0].Info("frameRate") or 0) or a.frame_rate
 		self.frameNs = 1e9 / fr if fr else None
 		self.t0 = time.monotonic()
+		if a.fallback_results:
+			# Before any connection can come: one that came first found the mode still REMOTE and logged a needless
+			# switch to LOCAL at frame 0 ("new connection")
+			self.mode = LOCAL # until the GPU side shows it keeps up
 		threading.Thread(target=self.Accept, daemon=True).start()
 		threading.Thread(target=self.Pinger, daemon=True).start()
 		if a.fallback_results:
 			threading.Thread(target=self.Fallback, daemon=True).start()
-			self.mode = LOCAL # until the GPU side shows it keeps up
 		self.events("start", host=socket.gethostname(), cameras=len(self.cams.names), frame_rate=fr,
 			codec=a.codec, quality=a.quality, fallback=a.fallback_results or None)
 		ended = False
