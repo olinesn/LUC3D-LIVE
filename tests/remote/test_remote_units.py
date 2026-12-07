@@ -88,6 +88,59 @@ def test_encoder_takes_a_packet_bigger_than_a_pipe_before_its_line():
 		enc.Close()
 
 
+SLOW_ENCODER = """
+import queue, sys, threading, time
+q = queue.Queue()
+def Write():
+	n = 0
+	while True:
+		t = q.get()
+		if t is None:
+			return
+		time.sleep(max(0, t + 0.04 - time.monotonic())) # 40 ms a frame, more than a frame interval at 60 fps
+		sys.stderr.buffer.write(b"LIVEPKT %d 3\\n" % n)
+		sys.stderr.buffer.flush()
+		sys.stdout.buffer.write(b"abc")
+		sys.stdout.buffer.flush()
+		n += 1
+threading.Thread(target=Write).start()
+while True:
+	if len(sys.stdin.buffer.read(16)) < 16:
+		q.put(None)
+		break
+	q.put(time.monotonic())
+"""
+
+
+@pytest.mark.alone # timed
+def test_sets_go_into_the_encoders_while_earlier_ones_encode():
+	"""Codec.Put / Ready / Take, as the rig side uses them: two cameras whose encoders take 40 ms a frame (a Jetson's
+	take ~20 ms a 1280 x 1024 frame), fed at 60 fps with up to 3 sets in them, give back all 30 sets, in order, in
+	about the recording's time; one set at a time would take 30 x 40 ms."""
+	from luc3d_live_remote import codec, stream
+	c = codec.Codec("hevc", 26)
+	c.encoders = [stream.Encoder([sys.executable, "-c", SLOW_ENCODER], name="slow{}".format(i), say=lambda *a: None)
+		for i in range(2)]
+	try:
+		put, got = [], []
+		t0 = time.monotonic()
+		k = 0
+		while len(got) < 30 and time.monotonic() - t0 < 5:
+			while c.Ready():
+				got.append((put.pop(0), c.Take(None, timeout=1)))
+			if k < 30 and len(put) < 3 and time.monotonic() >= t0 + k / 60:
+				c.Put([np.full((4, 4, 1), k, np.uint8)] * 2)
+				put.append(k)
+				k += 1
+			time.sleep(0.0005)
+		took = time.monotonic() - t0
+		assert [g[0] for g in got] == list(range(30)), got
+		assert all(p == [b"abc", b"abc"] for _, p in got)
+		assert took < 0.9, took # 0.5 s of frames + 40 ms; one at a time: 1.2 s
+	finally:
+		c.Reset()
+
+
 def Diagnosis(packets, k, shape, name, cam):
 	"""Why frame k's stamp read wrong after PyAV's decoder: the same packets decoded again by the encoder's own ffmpeg,
 	with its assembly code and without (-cpuflags 0: plain C), and what each part is (versions, the CPU features the

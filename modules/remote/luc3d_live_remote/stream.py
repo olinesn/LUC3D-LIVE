@@ -233,6 +233,10 @@ class Encoder:
 			self.ended = True
 			raise RuntimeError("{}'s encoder ended: {}".format(self.name, self.Why()))
 
+	def Ready(self):
+		# A packet is out (or the encoder ended): Get won't wait
+		return not self.out.empty()
+
 	def Get(self, timeout=None):
 		try:
 			item = self.out.get(timeout=timeout)

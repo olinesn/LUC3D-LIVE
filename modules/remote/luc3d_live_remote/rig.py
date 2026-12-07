@@ -30,7 +30,9 @@ not published.
 A camera unit (a small computer with a camera or two, several of them
 feeding one GPU side: gpu.py --unit) runs this same program on its own
 cameras, with a stream codec (--codec hevc): each camera one low-latency
-video stream (stream.py), its encoders started with each connection. The
+video stream (stream.py), its encoders started with each connection, and
+taking the next sets while earlier ones encode (--encode-depth), so an
+encoder slower than a frame interval still keeps the rate. The
 GPU side then gives each row's host times on its own clock and this unit's
 offset from it, so a row is also timed from its set's last frame on any unit
 (set_to_row_ms), not only from this unit's own.
@@ -120,6 +122,8 @@ class Rig:
 				vaapi_device=args.vaapi_device, keyint=args.keyint, gst_python=args.gst_python,
 				gst_encoder=args.gst_encoder))
 		self.encodingFor = None # the connection the stream encoders were started for
+		self.encoding = collections.deque() # sets in the stream encoders, oldest first: (n, meta, last host ns, read ns,
+		# put ns, link)
 		self.link = None
 		self.linkLock = threading.Lock()
 		self.sendLock = threading.Lock()
@@ -419,7 +423,13 @@ class Rig:
 		poll = a.poll_ms / 1000
 		ended = False
 		while not self.stop.is_set():
+			if self.encoding:
+				self.Harvest()
+			if a.seconds and self.c["sets_sent"] and time.monotonic() - self.t0 > a.seconds:
+				self.Finish()
+				break
 			if self.cams.Ended():
+				self.Finish()
 				ended = True
 				break
 			n = self.cams.Newest()
@@ -433,10 +443,12 @@ class Rig:
 				if self.encodingFor is not None:
 					self.codec.Reset() # nobody to send to: the next connection starts new streams
 					self.encodingFor = None
+					self.encoding.clear()
 				time.sleep(poll)
 				continue
 			if self.codec.Stream() and self.encodingFor is not link:
 				# A new connection: new encoders, so its first frame is a keyframe its new decoders can start from
+				self.encoding.clear()
 				t = time.monotonic()
 				cmd = self.codec.Start([r.shape for r in self.cams.readers], self.frameRate,
 					[r.cameraName for r in self.cams.readers])
@@ -451,6 +463,10 @@ class Rig:
 					self.events("acks overdue, sending again", quiet=True)
 				time.sleep(poll)
 				continue
+			if self.codec.Stream() and len(self.encoding) >= a.encode_depth:
+				# The encoders still hold --encode-depth sets: the same, skip to the newest when there is room
+				time.sleep(poll)
+				continue
 			if last and n > last + 1:
 				self.c["sets_skipped_busy"] += n - last - 1
 			last = n
@@ -460,36 +476,78 @@ class Rig:
 				self.c["sets_skipped_unreadable"] += 1
 				continue
 			lastHost = max(m[1] for m in meta)
+			if self.codec.Stream():
+				# Into the encoders, and sent once their packets are out (Harvest), while the next sets go in: an
+				# encoder slower than a frame interval (a Jetson's, ~20 ms a 1280 x 1024 frame) still keeps the rate
+				try:
+					self.codec.Put(frames, [m[0] for m in meta])
+				except RuntimeError as e:
+					self.EncoderFailed(e)
+					continue
+				self.encoding.append((n, meta, lastHost, tRead, Now(), link))
+				continue
 			try:
 				payloads = self.codec.Encode(frames, [m[0] for m in meta])
 			except RuntimeError as e:
-				# A stream's encoder failed: new ones for the next set (their first frame a keyframe)
-				self.c["encoder_failures"] += 1
-				self.events("encoder failed", error=str(e)[:300])
-				self.encodingFor = None
+				self.EncoderFailed(e)
 				continue
-			tEnc = Now()
-			cams = [(m[0], m[1], m[2], self.codec.code) for m in meta]
-			try:
-				sent = Now()
-				self.inFlightSent[n] = (lastHost, sent, tRead, tEnc, sum(len(p) for p in payloads))
-				self.sent[n] = lastHost
-				with link.lock:
-					wire.Send(link.sock, b"SET ", wire.PackSet(n, sent, cams, payloads))
-				tSent = Now()
-			except OSError as e:
-				self.events("send failed", error=str(e)[:200])
-				self.Drop(link)
-				continue
-			self.c["sets_sent"] += 1
-			self.parts["read_encode_ms"].append((tEnc - lastHost) / 1e6)
-			self.parts["send_ms"].append((tSent - sent) / 1e6)
-			if len(self.sent) > 4096:
-				for k in sorted(self.sent)[:2048]:
-					del self.sent[k]
-			if a.seconds and self.c["sets_sent"] and time.monotonic() - self.t0 > a.seconds:
-				break
+			self.Ship(link, n, meta, payloads, lastHost, tRead, Now())
 		return ended
+
+	def Harvest(self):
+		"""Sends the sets whose packets are all out of the stream encoders, oldest first."""
+		while self.encoding:
+			n, meta, lastHost, tRead, tPut, link = self.encoding[0]
+			if not link.alive:
+				self.encoding.clear() # their connection is gone (the next one starts new encoders)
+				return
+			if not self.codec.Ready():
+				if (Now() - tPut) / 1e6 > self.args.encode_timeout_ms:
+					self.EncoderFailed(RuntimeError("no packets for set {} in {} ms".format(n,
+						self.args.encode_timeout_ms)))
+				return
+			self.encoding.popleft()
+			try:
+				payloads = self.codec.Take([m[0] for m in meta], timeout=1)
+			except RuntimeError as e:
+				self.EncoderFailed(e)
+				return
+			self.Ship(link, n, meta, payloads, lastHost, tRead, Now())
+
+	def Finish(self, wait_s=1.0):
+		# The sets still in the encoders when the recording ends: sent once their packets are out
+		t_end = time.monotonic() + wait_s
+		while self.encoding and time.monotonic() < t_end:
+			self.Harvest()
+			time.sleep(self.args.poll_ms / 1000)
+
+	def EncoderFailed(self, e):
+		# A stream's encoder failed: new ones for the next set (their first frame a keyframe)
+		self.c["encoder_failures"] += 1
+		self.events("encoder failed", error=str(e)[:300])
+		self.encodingFor = None
+		self.encoding.clear()
+
+	def Ship(self, link, n, meta, payloads, lastHost, tRead, tEnc):
+		"""Sends a set's payloads."""
+		cams = [(m[0], m[1], m[2], self.codec.code) for m in meta]
+		try:
+			sent = Now()
+			self.inFlightSent[n] = (lastHost, sent, tRead, tEnc, sum(len(p) for p in payloads))
+			self.sent[n] = lastHost
+			with link.lock:
+				wire.Send(link.sock, b"SET ", wire.PackSet(n, sent, cams, payloads))
+			tSent = Now()
+		except OSError as e:
+			self.events("send failed", error=str(e)[:200])
+			self.Drop(link)
+			return
+		self.c["sets_sent"] += 1
+		self.parts["read_encode_ms"].append((tEnc - lastHost) / 1e6)
+		self.parts["send_ms"].append((tSent - sent) / 1e6)
+		if len(self.sent) > 4096:
+			for k in sorted(self.sent)[:2048]:
+				del self.sent[k]
 
 	def Run(self):
 		a = self.args
@@ -583,6 +641,10 @@ def Parser():
 	p.add_argument("--encode-threads", type=int, default=8)
 	p.add_argument("--in-flight", type=int, default=2, help="Sets on their way at most; newer ones wait or are skipped")
 	p.add_argument("--ack-timeout-ms", type=float, default=500)
+	p.add_argument("--encode-depth", type=int, default=3, help="Stream codecs: sets in the encoders at once at most "
+		"(an encoder slower than a frame interval still keeps the rate); newer ones wait or are skipped")
+	p.add_argument("--encode-timeout-ms", type=float, default=5000, help="Stream codecs: an encoder with no packet "
+		"for a set this long has failed (new ones for the next set)")
 	p.add_argument("--deadline-ms", type=float, default=50, help="A remote row later than this after its set's "
 		"last frame is late")
 	p.add_argument("--switch-ms", type=float, default=100, help="With a fallback: switch to it after this long "

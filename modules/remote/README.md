@@ -84,6 +84,11 @@ unit 3: ...                               ┘
   `nvidia`, ...), or on a Jetson GStreamer with campy's chain for it (`--encoder gst`, `JetsonEncoderArgs`), made
   low-latency. Frames stay full range: the GPU side's frames are the cameras' own gray levels. Needs ffmpeg 6.1 or
   newer on the unit, and PyAV on the GPU side.
+- **Sets go into the encoders while earlier ones encode** (`--encode-depth`, 3): a set is sent once all its
+  cameras' packets are out, and the next sets go in meanwhile, so an encoder slower than a frame interval still keeps
+  the cameras' rate (a Jetson's takes ~20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set
+  that comes while the encoders hold that many is skipped and counted, as with `--in-flight`. No packets for
+  `--encode-timeout-ms` (5000): new encoders.
 - **One clock**: campy-live pairs the cameras' frames by host time, and each unit has its own clock. The GPU side
   learns each unit's offset from its own clock (the PING/PONG with the shortest round trip of the last 40) and writes
   each frame's host time on its own clock; each row goes back with that offset, so the unit publishes it on its own

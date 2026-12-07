@@ -77,24 +77,40 @@ class Codec:
 			raise RuntimeError("JPEG encoding failed")
 		return buf.data
 
+	def Put(self, imgs, frames=None):
+		"""A set's frames into the stream encoders, without waiting for their packets: Take gives them, set by set in
+		the order put, so the next sets can go in while this one encodes."""
+		if self.encoders is None:
+			raise RuntimeError("no encoders: Start() them for the connection first")
+		for i, (e, img) in enumerate(zip(self.encoders, imgs)):
+			e.Put(img, None if frames is None else frames[i])
+
+	def Ready(self):
+		"""Whether every stream encoder has the oldest set's packet out (or has ended: Take then says why)."""
+		return self.encoders is not None and all(e.Ready() for e in self.encoders)
+
+	def Take(self, frames=None, timeout=5.0):
+		"""The oldest set put's packets, a camera each, checked against its frame numbers (one packet a frame, in
+		order)."""
+		if self.encoders is None:
+			raise RuntimeError("no encoders: Start() them for the connection first")
+		out = []
+		for i, e in enumerate(self.encoders):
+			item = e.Get(timeout)
+			if item is None:
+				raise RuntimeError("{}'s encoder gave no packet in {} s: {}".format(e.name, timeout, e.Why()))
+			meta, packet, _ = item
+			if frames is not None and meta != frames[i]:
+				raise RuntimeError("{}'s encoder gave frame {}'s packet for frame {}".format(e.name, meta, frames[i]))
+			out.append(packet)
+		return out
+
 	def Encode(self, imgs, frames=None, timeout=5.0):
 		"""Each camera's payload for one set. frames: each camera's frame number; a stream's packets are checked
 		against them (one packet a frame, in order)."""
 		if self.Stream():
-			if self.encoders is None:
-				raise RuntimeError("no encoders: Start() them for the connection first")
-			for i, (e, img) in enumerate(zip(self.encoders, imgs)):
-				e.Put(img, None if frames is None else frames[i])
-			out = []
-			for i, e in enumerate(self.encoders):
-				item = e.Get(timeout)
-				if item is None:
-					raise RuntimeError("{}'s encoder gave no packet in {} s: {}".format(e.name, timeout, e.Why()))
-				meta, packet, _ = item
-				if frames is not None and meta != frames[i]:
-					raise RuntimeError("{}'s encoder gave frame {}'s packet for frame {}".format(e.name, meta, frames[i]))
-				out.append(packet)
-			return out
+			self.Put(imgs, frames)
+			return self.Take(frames, timeout)
 		if self.pool is None or len(imgs) == 1:
 			return [self._Encode(img) for img in imgs]
 		return list(self.pool.map(self._Encode, imgs))
