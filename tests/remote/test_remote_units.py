@@ -121,7 +121,7 @@ def test_x265_4_runs_in_plain_c_on_arm():
 	assert not stream.X265PlainC("x86_64", (4, 3))
 	assert not stream.X265PlainC("aarch64", None)
 	cmd, _ = stream.EncoderCommand(stream.Ffmpeg(), (64, 256, 1), 60, "hevc", 26, "")
-	params = cmd[cmd.index("-x265-params") + 1]
+	params = cmd[len(cmd) - cmd[::-1].index("-x265-params")] # the last: campy's recording settings may give one too
 	plain = stream.X265PlainC(platform.machine(), stream.X265Version(stream.Ffmpeg()))
 	assert params.endswith(":asm=0") == plain, (platform.machine(), stream.X265Version(stream.Ffmpeg()), params)
 
