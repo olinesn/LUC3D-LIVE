@@ -66,6 +66,28 @@ def NalTypes(packet, codec):
 		i += 3
 
 
+def test_encoder_takes_a_packet_bigger_than_a_pipe_before_its_line():
+	"""An encoder that writes a packet's bytes before its size's line (gst_encode.py did, and the Jetson's keyframes at
+	QP 24 or finer are bigger than a pipe's 64 KiB): the packet still comes out, and the encoder isn't left blocked on a
+	reader waiting for the line."""
+	from luc3d_live_remote import stream
+	sizes = (300000, 70000, 5)
+	script = ("import sys\n"
+		"for n in {}:\n"
+		"    if len(sys.stdin.buffer.read(16)) < 16: break\n"
+		"    sys.stdout.buffer.write(bytes([n % 251]) * n); sys.stdout.buffer.flush()\n"
+		"    sys.stderr.buffer.write(b'LIVEPKT 0 %d\\n' % n); sys.stderr.buffer.flush()\n").format(sizes)
+	enc = stream.Encoder([sys.executable, "-c", script], name="fake", say=lambda *a: None)
+	try:
+		for k, n in enumerate(sizes):
+			enc.Put(np.zeros((4, 4, 1), np.uint8), k)
+			item = enc.Get(10)
+			assert item is not None, (k, enc.Why())
+			assert item[0] == k and item[1] == bytes([n % 251]) * n, (k, len(item[1]))
+	finally:
+		enc.Close()
+
+
 def Diagnosis(packets, k, shape, name, cam):
 	"""Why frame k's stamp read wrong after PyAV's decoder: the same packets decoded again by the encoder's own ffmpeg,
 	with its assembly code and without (-cpuflags 0: plain C), and what each part is (versions, the CPU features the

@@ -10,9 +10,11 @@ is a keyframe, and new decoders on the GPU side.
 
 The encoder is a separate process with one contract, whatever runs inside:
 raw frames in on stdin; the encoded stream out on stdout; and for each
-packet, as it is written, a line "LIVEPKT <n> <bytes>" on stderr (other
-lines there are its messages). The sizes cut the stream into frames exactly,
-with no wait for the next frame's start code.
+packet, a line "LIVEPKT <n> <bytes>" on stderr (other lines there are its
+messages), best before the packet's bytes (Encoder reads the stream as it
+comes either way, so a packet bigger than a pipe's buffer can't block). The
+sizes cut the stream into frames exactly, with no wait for the next frame's
+start code.
 
 - ffmpeg (EncoderCommand): campy's own encoder settings (campy.writer
   EncoderArgs, as a recording uses: libx265/libx264 on the CPU, hevc_vaapi
@@ -157,7 +159,11 @@ class Encoder:
 		self.sizes = queue.Queue()
 		self.lock = threading.Lock()
 		self.ended = False
+		self.data = bytearray() # the stream read so far and not yet given out
+		self.eof = False
+		self.cond = threading.Condition()
 		threading.Thread(target=self._Err, daemon=True).start()
+		threading.Thread(target=self._Read, daemon=True).start()
 		threading.Thread(target=self._Out, daemon=True).start()
 
 	def _Err(self):
@@ -181,26 +187,40 @@ class Encoder:
 				elif line.strip():
 					self.errors.append(line.decode("utf-8", "replace")[:300])
 
-	def _Out(self):
+	def _Read(self):
+		# The stream, read as it comes: a packet bigger than the pipe's buffer must not wait for its size's line (an
+		# encoder that writes the line after the packet would block on it for good)
 		f = self.proc.stdout
-		try:
-			while True:
-				n = self.sizes.get()
-				if n is None:
+		while True:
+			try:
+				chunk = f.read(1 << 20)
+			except (OSError, ValueError):
+				chunk = b""
+			with self.cond:
+				if chunk:
+					self.data += chunk
+				else:
+					self.eof = True
+				self.cond.notify_all()
+			if not chunk:
+				return
+
+	def _Out(self):
+		# Each packet: its size from its line, its bytes from the stream read so far
+		while True:
+			n = self.sizes.get()
+			if n is None:
+				break
+			with self.cond:
+				while len(self.data) < n and not self.eof:
+					self.cond.wait()
+				if len(self.data) < n:
 					break
-				buf = bytearray(n)
-				view = memoryview(buf)
-				got = 0
-				while got < n:
-					k = f.readinto(view[got:])
-					if not k:
-						raise EOFError
-					got += k
-				with self.lock:
-					meta = self.pending.popleft() if self.pending else None
-				self.out.put((meta, bytes(buf), self.now()))
-		except (EOFError, OSError, ValueError):
-			pass
+				packet = bytes(self.data[:n])
+				del self.data[:n]
+			with self.lock:
+				meta = self.pending.popleft() if self.pending else None
+			self.out.put((meta, packet, self.now()))
 		self.ended = True
 		self.out.put(None)
 

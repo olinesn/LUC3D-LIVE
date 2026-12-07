@@ -3,7 +3,7 @@ A camera's encoder through GStreamer, for units whose hardware encoder ffmpeg
 can't drive (the Jetson's nvv4l2h265enc: its ffmpeg's hevc_nvenc and
 hevc_v4l2m2m don't open). Keeps stream.py's contract: gray frames in on
 stdin, the encoded stream out on stdout, and a line "LIVEPKT <n> <bytes>" on
-stderr for each packet as it is written.
+stderr for each packet, before it is written.
 
 With --chain (stream.JetsonChain: campy's own chain for a Jetson camera,
 as a recording encodes, made low-latency), the gray frames go into it as
@@ -83,10 +83,11 @@ def Main(argv=None):
 			if not ok:
 				continue
 			try:
-				out.write(info.data)
-				out.flush()
+				# The size's line first, as ffmpeg's -stats_mux_pre: the reader knows what is coming
 				err.write(TAG + "{} {}\n".format(n, info.size).encode())
 				err.flush()
+				out.write(info.data)
+				out.flush()
 			finally:
 				buf.unmap(info)
 			n += 1
