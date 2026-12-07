@@ -75,10 +75,11 @@ def EncoderCommand(ffmpeg, shape, fps, codec="hevc", quality=26, gpu_make="", gp
 	e = writer.EncoderArgs(cam)
 	out = list(e["output_params"])
 	if not gpu_make:
-		# The recording's CPU settings hold frames back (B-frames, lookahead): none here
+		# The recording's CPU settings hold frames back (B-frames, lookahead): none here. x265 before 4.0 (Ubuntu
+		# 24.04's 3.5) keeps several frame threads under zerolatency, each a frame held back: one
 		out += ["-preset", "ultrafast", "-tune", "zerolatency", "-bf:v", "0"]
 		if e["codec"] == "libx265":
-			out += ["-x265-params", "open-gop=0:log-level=error"]
+			out += ["-x265-params", "open-gop=0:frame-threads=1:log-level=error"]
 	elif gpu_make == "vaapi":
 		out += ["-async_depth", "1"] # one frame in the encoder at a time: its packet comes back before the next
 	if keyint:

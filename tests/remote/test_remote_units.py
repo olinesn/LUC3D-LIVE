@@ -66,25 +66,38 @@ def NalTypes(packet, codec):
 		i += 3
 
 
-def Diagnosis(packets, k, shape, name):
+def Diagnosis(packets, k, shape, name, cam):
 	"""Why frame k's stamp read wrong after PyAV's decoder: the same packets decoded again by the encoder's own ffmpeg,
 	with its assembly code and without (-cpuflags 0: plain C), and what each part is (versions, the CPU features the
-	encoder used). An encoder's fault reads wrong both ways; a decoder's reads right in C."""
+	encoder used). An encoder's fault reads wrong both ways; a decoder's reads right in C. For libx265, the frames
+	encoded again with each level of its assembly code (asm=0: plain C), to say which is at fault."""
 	import platform, re
 	try:
 		import av
 		from luc3d_live_remote import stream
 		exe = stream.Ffmpeg()
 		h, w = int(shape[0]), int(shape[1])
-		data = b"".join(bytes(p) for p in packets)
-		said = []
-		for flags in ([], ["-cpuflags", "0"]):
-			r = subprocess.run([exe, "-hide_banner", "-loglevel", "error"] + flags + ["-f", name, "-i", "pipe:0",
-				"-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], input=data, capture_output=True, timeout=60)
+
+		def StampOf(data, flags=()):
+			r = subprocess.run([exe, "-hide_banner", "-loglevel", "error"] + list(flags) + ["-f", name, "-i",
+				"pipe:0", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], input=data, capture_output=True, timeout=60)
 			px = np.frombuffer(r.stdout, np.uint8)
 			px = px[:len(px) // (h * w) * h * w].reshape(-1, h, w)
-			said.append("ffmpeg{} reads {}".format(" -cpuflags 0" if flags else "", stream.ReadStamp(px[k - 1])
-				if len(px) >= k else "no frame {} ({})".format(k, r.stderr.decode(errors="replace")[-200:])))
+			return stream.ReadStamp(px[k - 1]) if len(px) >= k else "no frame {} ({})".format(k,
+				r.stderr.decode(errors="replace")[-200:])
+		data = b"".join(bytes(p) for p in packets)
+		said = ["ffmpeg reads {}".format(StampOf(data)), "ffmpeg -cpuflags 0 reads {}".format(StampOf(data,
+			["-cpuflags", "0"]))]
+		if name == "hevc":
+			cmd, env = stream.EncoderCommand(exe, shape, 60, name, 18, "")
+			i = len(cmd) - 1 - cmd[::-1].index("-x265-params")
+			raw = b"".join(Picture(j, cam, shape).tobytes() for j in range(1, k + 1))
+			for asm in ("0", "NEON", "NEON,Neon_DotProd,Neon_I8MM", "NEON,Neon_DotProd,Neon_I8MM,SVE"):
+				again = list(cmd)
+				again[i + 1] += ":asm=" + asm
+				r = subprocess.run(again, input=raw, capture_output=True, timeout=60, env=env)
+				said.append("x265 asm={} reads {}".format(asm, StampOf(r.stdout) if r.stdout else
+					"(no stream: {})".format(r.stderr.decode(errors="replace")[-120:])))
 		version = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=30).stdout.split("\n")[0]
 		probe = subprocess.run([exe, "-hide_banner", "-f", "lavfi", "-i", "color=s=64x64", "-frames:v", "1", "-c:v",
 			"libx265" if name == "hevc" else "libx264", "-f", "null", "-"], capture_output=True, text=True,
@@ -134,7 +147,7 @@ def test_stream_codec_round_trip(name, encoder):
 					stamp = stream.ReadStamp(got[:, :, 0])
 					if stamp != k:
 						pytest.fail("frame {} (run {}, camera {}) reads {} after PyAV's decoder. {}".format(k, run, cam,
-							stamp, Diagnosis(sent[cam], k, shape, name)))
+							stamp, Diagnosis(sent[cam], k, shape, name, cam)))
 					err = np.abs(got[8:].astype(int) - img[8:].astype(int)).mean()
 					assert err < 3, (k, err)
 	finally:
@@ -207,6 +220,8 @@ def Watch(name, seen, t_max=40):
 			res.Close() # (left to the garbage collector, its shared memory can't close: BufferError)
 
 
+@pytest.mark.alone # times rows against a 1 s deadline, with 2 rig sides and their encoders: beside other tests' load,
+# the stand-in campy-live drops half a second of sets at each late frame
 @pytest.mark.parametrize("codec", ["raw", "hevc"])
 def test_units_join(tmp_path, codec, monkeypatch):
 	"""Two units, each 2 cameras, own frame numbers and own clock, into one GPU side; with hevc, the second unit's
