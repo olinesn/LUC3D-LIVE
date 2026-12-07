@@ -28,7 +28,7 @@ Frames are full range (0-255, colorRange "full"): the decoder's Y plane is
 the camera's own gray levels again.
 """
 
-import collections, os, queue, shutil, subprocess, sys, threading, time
+import collections, functools, os, platform, queue, re, shutil, subprocess, sys, threading, time
 
 import numpy as np
 
@@ -57,9 +57,28 @@ def FfmpegVersion(exe):
 		out = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=30).stdout
 	except Exception:
 		return None
-	import re
 	m = re.match(r"ffmpeg version n?(\d+)\.(\d+)", out)
 	return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+@functools.lru_cache(maxsize=None)
+def X265Version(exe):
+	"""The libx265 inside this ffmpeg, as (major, minor), from one tiny frame's encode; None without one."""
+	try:
+		err = subprocess.run([exe, "-hide_banner", "-f", "lavfi", "-i", "color=s=64x64", "-frames:v", "1",
+			"-c:v", "libx265", "-f", "null", "-"], capture_output=True, text=True, timeout=60).stderr
+	except Exception:
+		return None
+	m = re.search(r"HEVC encoder version (\d+)\.(\d+)", err)
+	return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def X265PlainC(machine, version):
+	"""Whether x265 must run without its assembly here. x265 4.x's ARM assembly gives wrong frames: an 8 x 8 block
+	that goes from white to black stays white (seen with 4.3 on a Jetson AGX Orin, NEON and its dot product, and on
+	an Arm cloud runner with SVE2; 3.5 is right, and so is 4.3 in plain C). Plain C is several times slower: an ARM
+	unit should encode on its hardware (a Jetson: --encoder gst)."""
+	return machine.lower() in ("aarch64", "arm64", "armv8l") and version is not None and version >= (4, 0)
 
 
 def EncoderCommand(ffmpeg, shape, fps, codec="hevc", quality=26, gpu_make="", gpu_id=0,
@@ -81,7 +100,10 @@ def EncoderCommand(ffmpeg, shape, fps, codec="hevc", quality=26, gpu_make="", gp
 		# 24.04's 3.5) keeps several frame threads under zerolatency, each a frame held back: one
 		out += ["-preset", "ultrafast", "-tune", "zerolatency", "-bf:v", "0"]
 		if e["codec"] == "libx265":
-			out += ["-x265-params", "open-gop=0:frame-threads=1:log-level=error"]
+			params = "open-gop=0:frame-threads=1:log-level=error"
+			if X265PlainC(platform.machine(), X265Version(ffmpeg)):
+				params += ":asm=0" # its ARM assembly gives wrong frames (X265PlainC)
+			out += ["-x265-params", params]
 	elif gpu_make == "vaapi":
 		out += ["-async_depth", "1"] # one frame in the encoder at a time: its packet comes back before the next
 	if keyint:

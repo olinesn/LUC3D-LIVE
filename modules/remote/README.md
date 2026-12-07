@@ -83,7 +83,9 @@ unit 3: ...                               ┘
   (`campy.writer.EncoderArgs`: libx265 on the CPU, `--gpu-make vaapi` for AMD and Intel graphics and VA-API boards,
   `nvidia`, ...), or on a Jetson GStreamer with campy's chain for it (`--encoder gst`, `JetsonEncoderArgs`), made
   low-latency. Frames stay full range: the GPU side's frames are the cameras' own gray levels. Needs ffmpeg 6.1 or
-  newer on the unit, and PyAV on the GPU side.
+  newer on the unit, and PyAV on the GPU side. On an ARM unit, libx265 4.x runs in plain C (`asm=0`), because its
+  ARM assembly gives wrong frames (a block that turns from white to black stays white); that is several times
+  slower, so an ARM unit should encode on its hardware.
 - **Sets go into the encoders while earlier ones encode** (`--encode-depth`, 3): a set is sent once all its
   cameras' packets are out, and the next sets go in meanwhile, so an encoder slower than a frame interval still keeps
   the cameras' rate (a Jetson's takes ~20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set

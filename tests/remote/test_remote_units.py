@@ -5,7 +5,7 @@ across units, each unit gets the rows back matched to its own sets and on its ow
 with a new stream, and camera names two units share are refused. And the stream codecs on their own: one packet a
 frame, each decoded as soon as it comes, a keyframe at each start."""
 
-import json, os, subprocess, sys, threading, time
+import json, os, platform, subprocess, sys, threading, time
 
 import numpy as np
 import pytest
@@ -110,6 +110,20 @@ while True:
 		break
 	q.put(time.monotonic())
 """
+
+
+def test_x265_4_runs_in_plain_c_on_arm():
+	# x265 4.x's ARM assembly gives wrong frames (stream.X265PlainC); 3.5's and other machines' assembly is kept
+	from luc3d_live_remote import stream
+	assert stream.X265PlainC("aarch64", (4, 3))
+	assert stream.X265PlainC("arm64", (4, 0))
+	assert not stream.X265PlainC("aarch64", (3, 5))
+	assert not stream.X265PlainC("x86_64", (4, 3))
+	assert not stream.X265PlainC("aarch64", None)
+	cmd, _ = stream.EncoderCommand(stream.Ffmpeg(), (64, 256, 1), 60, "hevc", 26, "")
+	params = cmd[cmd.index("-x265-params") + 1]
+	plain = stream.X265PlainC(platform.machine(), stream.X265Version(stream.Ffmpeg()))
+	assert params.endswith(":asm=0") == plain, (platform.machine(), stream.X265Version(stream.Ffmpeg()), params)
 
 
 @pytest.mark.alone # timed
