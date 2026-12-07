@@ -66,6 +66,42 @@ def NalTypes(packet, codec):
 		i += 3
 
 
+def Diagnosis(packets, k, shape, name):
+	"""Why frame k's stamp read wrong after PyAV's decoder: the same packets decoded again by the encoder's own ffmpeg,
+	with its assembly code and without (-cpuflags 0: plain C), and what each part is (versions, the CPU features the
+	encoder used). An encoder's fault reads wrong both ways; a decoder's reads right in C."""
+	import platform, re
+	try:
+		import av
+		from luc3d_live_remote import stream
+		exe = stream.Ffmpeg()
+		h, w = int(shape[0]), int(shape[1])
+		data = b"".join(bytes(p) for p in packets)
+		said = []
+		for flags in ([], ["-cpuflags", "0"]):
+			r = subprocess.run([exe, "-hide_banner", "-loglevel", "error"] + flags + ["-f", name, "-i", "pipe:0",
+				"-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], input=data, capture_output=True, timeout=60)
+			px = np.frombuffer(r.stdout, np.uint8)
+			px = px[:len(px) // (h * w) * h * w].reshape(-1, h, w)
+			said.append("ffmpeg{} reads {}".format(" -cpuflags 0" if flags else "", stream.ReadStamp(px[k - 1])
+				if len(px) >= k else "no frame {} ({})".format(k, r.stderr.decode(errors="replace")[-200:])))
+		version = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=30).stdout.split("\n")[0]
+		probe = subprocess.run([exe, "-hide_banner", "-f", "lavfi", "-i", "color=s=64x64", "-frames:v", "1", "-c:v",
+			"libx265" if name == "hevc" else "libx264", "-f", "null", "-"], capture_output=True, text=True,
+			timeout=60).stderr
+		encoder = "; ".join(m.strip() for m in re.findall(r"(HEVC encoder version \S+|using cpu capabilities:[^\n]*)",
+			probe))
+		features = ""
+		if os.path.exists("/proc/cpuinfo"):
+			line = next((x for x in open("/proc/cpuinfo") if x.lower().startswith(("features", "flags"))), "")
+			features = " ".join(f for f in line.split(":")[-1].split() if f in ("neon", "asimd", "sve", "sve2",
+				"asimddp", "i8mm", "avx2", "avx512f"))
+		return "{}. Encoder: {} ({}). PyAV {} (libavcodec {}). CPU: {} {}".format("; ".join(said), version, encoder,
+			av.__version__, av.library_versions.get("libavcodec"), platform.machine(), features)
+	except Exception as e:
+		return "no diagnosis: {!r}".format(e)
+
+
 @pytest.mark.parametrize("name,encoder", [("hevc", "ffmpeg"), ("h264", "ffmpeg"), ("hevc", "gst")])
 def test_stream_codec_round_trip(name, encoder):
 	"""One packet a frame, in order; each frame decoded from its own packet, stamp and pixels intact; a keyframe
@@ -81,10 +117,12 @@ def test_stream_codec_round_trip(name, encoder):
 		for run in range(2):
 			c.Start([shape, shape], 60, ["a", "b"])
 			d = codec.Decoder(threads=1)
+			sent = [[], []]
 			for k in range(1, frames + 1):
 				imgs = [Picture(k, 0, shape), Picture(k, 1, shape)]
 				packets = c.Encode(imgs, [k, k], timeout=20)
 				for cam, (img, p) in enumerate(zip(imgs, packets)):
+					sent[cam].append(p)
 					types = NalTypes(p, name)
 					if k == 1:
 						assert any(t in keyframe for t in types), (run, types)
@@ -93,7 +131,10 @@ def test_stream_codec_round_trip(name, encoder):
 					got = d._Decode((wire.CODECS[name], p, shape, np.uint8, cam))
 					assert got is not None, "frame {} not out from its own packet (run {})".format(k, run)
 					from luc3d_live_remote import stream
-					assert stream.ReadStamp(got[:, :, 0]) == k
+					stamp = stream.ReadStamp(got[:, :, 0])
+					if stamp != k:
+						pytest.fail("frame {} (run {}, camera {}) reads {} after PyAV's decoder. {}".format(k, run, cam,
+							stamp, Diagnosis(sent[cam], k, shape, name)))
 					err = np.abs(got[8:].astype(int) - img[8:].astype(int)).mean()
 					assert err < 3, (k, err)
 	finally:
@@ -145,21 +186,25 @@ def Unit(tag, port, out, codec, offset_ms, name):
 def Watch(name, seen, t_max=40):
 	res = None
 	t_end = time.monotonic() + t_max
-	while time.monotonic() < t_end:
-		if res is None:
-			try:
-				res = liveresults.Results(liveresults.RingName(name))
-			except (FileNotFoundError, ValueError):
-				time.sleep(0.01)
-				continue
-		for n in range(max(1, res.Latest() - res.slots + 1), res.Latest() + 1):
-			if n not in seen:
-				row = res.Read(n)
-				if row is not None:
-					seen[n] = row
-		if res.Ended():
-			return
-		time.sleep(0.002)
+	try:
+		while time.monotonic() < t_end:
+			if res is None:
+				try:
+					res = liveresults.Results(liveresults.RingName(name))
+				except (FileNotFoundError, ValueError):
+					time.sleep(0.01)
+					continue
+			for n in range(max(1, res.Latest() - res.slots + 1), res.Latest() + 1):
+				if n not in seen:
+					row = res.Read(n)
+					if row is not None:
+						seen[n] = row
+			if res.Ended():
+				return
+			time.sleep(0.002)
+	finally:
+		if res is not None:
+			res.Close() # (left to the garbage collector, its shared memory can't close: BufferError)
 
 
 @pytest.mark.parametrize("codec", ["raw", "hevc"])
@@ -244,7 +289,10 @@ def test_units_join(tmp_path, codec, monkeypatch):
 	for u in range(2):
 		s = json.load(open(tmp_path / "unit{}".format(u) / "rig-summary.json"))
 		c = s["counts"]
-		assert c["published_remote"] >= 0.7 * c["sets_sent"], c
+		# Rows back for most sets. With the cut, both units lose a second or more of them (the cut unit's link, its new
+		# streams' start, and the stand-in's wait for frames that never come, as it needs every camera): checked
+		# below that rows come back again after it
+		assert c["published_remote"] >= (0.5 if cut else 0.7) * c["sets_sent"], c
 		assert c["encoder_failures"] == 0, c
 		# Rows back on the unit's own clock: timed from its own set, and from the set's last frame on any unit
 		assert 0 < s["frame_to_row_ms"]["remote"]["p50"] < 300, s["frame_to_row_ms"]
@@ -256,6 +304,10 @@ def test_units_join(tmp_path, codec, monkeypatch):
 		remote = rows["frame"][rows["source"] == "remote"]
 		assert np.isin(remote, sent).mean() >= 0.95, (u, remote[:5], sent[:5])
 		assert remote.min() > 1000 * u
+		if cut:
+			# The last second's sets (but the very last few), well after the cut (2 s into the 5 s): rows back again
+			late = sent[-75:-15]
+			assert np.isin(late, remote).mean() >= 0.8, (u, late, remote[-20:])
 
 
 def test_units_with_one_camera_name_refused(tmp_path, monkeypatch):
