@@ -48,7 +48,7 @@ from datetime import datetime
 import numpy as np
 
 from luc3d_feeds import clock, livefeed, liveresults, strictjson
-from luc3d_live_remote import codec, stats, wire
+from luc3d_live_remote import codec, stats, stream, wire
 
 REMOTE, LOCAL = "remote", "local"
 OFFSET_NS = 0 # tests: this process's clock as another computer's would be (--clock-offset-ms)
@@ -120,7 +120,7 @@ class Rig:
 		self.codec = codec.Codec(args.codec, args.quality, threads=args.encode_threads, say=self.events.say,
 			stream_options=dict(encoder=args.encoder, ffmpeg=args.ffmpeg, gpu_make=args.gpu_make, gpu_id=args.gpu_id,
 				vaapi_device=args.vaapi_device, keyint=args.keyint, gst_python=args.gst_python,
-				gst_encoder=args.gst_encoder))
+				gst_encoder=args.gst_encoder, gst_path=args.gst_path))
 		self.encodingFor = None # the connection the stream encoders were started for
 		self.encoding = collections.deque() # sets in the stream encoders, oldest first: (n, meta, last host ns, read ns,
 		# put ns, link)
@@ -636,6 +636,9 @@ def Parser():
 	p.add_argument("--gst-python", default="", help="--encoder gst: a Python with GStreamer's bindings "
 		"(default /usr/bin/python3)")
 	p.add_argument("--gst-encoder", default="", help="--encoder gst: the element (default nvv4l2h265enc)")
+	p.add_argument("--gst-path", default="nv12", choices=list(stream.GST_PATHS), help="--encoder gst: nv12 (each gray "
+		"frame as NV12 straight into the encoder: a Jetson AGX Orin's 2 cameras, a set in to its packets out 14.3 ms "
+		"median) or campy (campy's own Jetson chain, as a recording encodes: the same stream, 20.2 ms)")
 	p.add_argument("--unit-name", default="", help="This unit's name in the GPU side's logs (default the host name)")
 	p.add_argument("--clock-offset-ms", type=float, default=0, help=argparse.SUPPRESS) # tests: another computer's clock
 	p.add_argument("--encode-threads", type=int, default=8)

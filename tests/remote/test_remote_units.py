@@ -140,6 +140,27 @@ def test_replay_stamps_frames_read_from_a_npy(tmp_path):
 
 
 @pytest.mark.alone # timed
+def test_gst_path_chooses_the_jetson_encode_path():
+	"""--gst-path: nv12 (the default) gives the encoder each gray frame as NV12, with no campy chain; campy gives
+	campy's own Jetson chain; anything else is refused."""
+	from luc3d_live_remote import stream
+	cmd, _ = stream.GstCommand((1024, 1280, 1), 60)
+	assert "--chain" not in cmd
+	cmd, _ = stream.GstCommand((1024, 1280, 1), 60, encoder="x265enc")
+	assert "--chain" not in cmd and cmd[cmd.index("--encoder") + 1] == "x265enc"
+	with pytest.raises(ValueError):
+		stream.GstCommand((1024, 1280, 1), 60, path="fast")
+	try:
+		from campy import writer
+	except ImportError:
+		pytest.skip("no campy: its chain isn't checked")
+	if not hasattr(writer, "JetsonEncoderArgs"):
+		pytest.skip("this campy has no Jetson chain")
+	cmd, _ = stream.GstCommand((1024, 1280, 1), 60, path="campy")
+	chain = cmd[cmd.index("--chain") + 1]
+	assert chain.startswith("rawvideoparse") and "num-B-Frames=0" in chain
+
+
 def test_sets_go_into_the_encoders_while_earlier_ones_encode():
 	"""Codec.Put / Ready / Take, as the rig side uses them: two cameras whose encoders take 40 ms a frame (a Jetson's
 	take ~20 ms a 1280 x 1024 frame), fed at 60 fps with up to 3 sets in them, give back all 30 sets, in order, in
@@ -217,16 +238,17 @@ def Diagnosis(packets, k, shape, name, cam):
 		return "no diagnosis: {!r}".format(e)
 
 
-@pytest.mark.parametrize("name,encoder", [("hevc", "ffmpeg"), ("h264", "ffmpeg"), ("hevc", "gst")])
-def test_stream_codec_round_trip(name, encoder):
+@pytest.mark.parametrize("name,encoder,gst_path", [("hevc", "ffmpeg", ""), ("h264", "ffmpeg", ""),
+	("hevc", "gst", "nv12"), ("hevc", "gst", "campy")])
+def test_stream_codec_round_trip(name, encoder, gst_path):
 	"""One packet a frame, in order; each frame decoded from its own packet, stamp and pixels intact; a keyframe
-	first, and again first after the encoders start again (a new connection) with a new decoder. gst: campy's
-	chain for a Jetson camera (stream.JetsonChain), on a Jetson only."""
+	first, and again first after the encoders start again (a new connection) with a new decoder. gst, on a Jetson
+	only: nv12 (each gray frame as NV12 into nvv4l2h265enc) and campy (campy's chain, stream.JetsonChain)."""
 	StreamTools(encoder)
 	from luc3d_live_remote import codec, wire
 	keyframe = (19, 20) if name == "hevc" else (5,)
 	shape = SHAPE if encoder == "ffmpeg" else (256, 320, 1) # the Jetson's encoder: frames of at least 145 x 49
-	c = codec.Codec(name, quality=18, stream_options=dict(encoder=encoder))
+	c = codec.Codec(name, quality=18, stream_options=dict(encoder=encoder, gst_path=gst_path or "nv12"))
 	frames = 40
 	try:
 		for run in range(2):
@@ -254,6 +276,26 @@ def test_stream_codec_round_trip(name, encoder):
 					assert err < 3, (k, err)
 	finally:
 		c.Reset()
+
+
+@pytest.mark.parametrize("gst_path", ["nv12", "campy"])
+def test_gst_quality_sets_the_quantizer(gst_path):
+	"""On a Jetson: a coarser quality gives a smaller stream, on both paths. The NV12 path's first settings
+	(ratecontrol-enable=false, quant-p-frames) were ignored: every quality gave the same bytes."""
+	StreamTools("gst")
+	from luc3d_live_remote import codec
+	shape = (256, 320, 1)
+	rng = np.random.default_rng(1)
+	base = rng.integers(0, 255, shape, dtype=np.uint8) # detail the quantizer has to throw away
+	sizes = {}
+	for q in (18, 40):
+		c = codec.Codec("hevc", quality=q, stream_options=dict(encoder="gst", gst_path=gst_path))
+		try:
+			c.Start([shape], 60, ["a"])
+			sizes[q] = sum(len(c.Encode([np.roll(base, k, axis=1)], [k], timeout=20)[0]) for k in range(1, 11))
+		finally:
+			c.Reset()
+	assert sizes[40] < sizes[18] * 0.7, sizes
 
 
 def UnitFeed(units, frames, fps, events_file, ready_units):

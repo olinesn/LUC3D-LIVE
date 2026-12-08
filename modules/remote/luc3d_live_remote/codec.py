@@ -42,6 +42,8 @@ class Codec:
 		if self.Stream():
 			d["encoder"] = self.opts.get("encoder", "ffmpeg")
 			d["gpu_make"] = self.opts.get("gpu_make", "") or "cpu"
+			if d["encoder"] == "gst":
+				d["gst_path"] = self.opts.get("gst_path", "nv12")
 		return d
 
 	# Streams: started for each connection, so each begins with a keyframe
@@ -53,7 +55,7 @@ class Codec:
 		for shape, name in zip(shapes, names):
 			if o.get("encoder", "ffmpeg") == "gst":
 				cmd, env = stream.GstCommand(shape, fps, self.name, self.quality, o.get("gst_encoder", ""),
-					o.get("keyint", 60), o.get("gst_python", ""))
+					o.get("keyint", 60), o.get("gst_python", ""), o.get("gst_path", "nv12"))
 			else:
 				cmd, env = stream.EncoderCommand(stream.Ffmpeg(o.get("ffmpeg", "")), shape, fps, self.name, self.quality,
 					o.get("gpu_make", ""), o.get("gpu_id", 0), o.get("vaapi_device", "/dev/dri/renderD128"),

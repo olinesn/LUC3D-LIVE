@@ -81,14 +81,16 @@ unit 3: ...                               ┘
   connection starts new encoders, so its first frame is a keyframe; `--keyint` (60) adds one every so many frames.
 - **The encoder is campy's own**, as a recording on that computer encodes: ffmpeg with campy's settings
   (`campy.writer.EncoderArgs`: libx265 on the CPU, `--gpu-make vaapi` for AMD and Intel graphics and VA-API boards,
-  `nvidia`, ...), or on a Jetson GStreamer with campy's chain for it (`--encoder gst`, `JetsonEncoderArgs`), made
-  low-latency. Frames stay full range: the GPU side's frames are the cameras' own gray levels. Needs ffmpeg 6.1 or
+  `nvidia`, ...), or on a Jetson GStreamer (`--encoder gst`), made low-latency. On a Jetson each gray frame goes
+  into the encoder as NV12 by default (`--gst-path nv12`, its gray levels as Y), at the quantizer campy's chain
+  would use; `--gst-path campy` runs campy's own chain for it (`JetsonEncoderArgs`), as a recording encodes, which
+  takes longer. Frames stay full range: the GPU side's frames are the cameras' own gray levels. Needs ffmpeg 6.1 or
   newer on the unit, and PyAV on the GPU side. On an ARM unit, libx265 4.x runs in plain C (`asm=0`), because its
   ARM assembly gives wrong frames (a block that turns from white to black stays white); that is several times
   slower, so an ARM unit should encode on its hardware.
 - **Sets go into the encoders while earlier ones encode** (`--encode-depth`, 3): a set is sent once all its
   cameras' packets are out, and the next sets go in meanwhile, so an encoder slower than a frame interval still keeps
-  the cameras' rate (a Jetson's takes ~20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set
+  the cameras' rate (a Jetson's takes 14-20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set
   that comes while the encoders hold that many is skipped and counted, as with `--in-flight`. No packets for
   `--encode-timeout-ms` (5000): new encoders.
 - **One clock**: campy-live pairs the cameras' frames by host time, and each unit has its own clock. The GPU side
@@ -149,10 +151,13 @@ or 250 ms behind, into one GPU side, with a stand-in for campy-live that pairs t
 clock is learnt, every stamped frame number reads back after decoding, the sets pair across units, each unit's rows
 come back matched to its own sets and on its own clock, a unit whose connection is cut comes back with new streams,
 and two units with the same camera names are refused. The stream codecs on their own: one packet a frame, each
-decoded from its own packet, a keyframe at each start (with campy's Jetson chain on a Jetson). `tests/test_live_stall_ms.py`:
+decoded from its own packet, a keyframe at each start (on a Jetson, both `--gst-path`s, and a coarser quality
+giving a smaller stream on each). `tests/test_live_stall_ms.py`:
 campy-live leaves out a unit held for 300 ms after `--stall-ms 50`, and with the default waits the whole 300 ms.
 
-For measurements, not tests: `tests/remote/encode_replay.py` encodes the replay's frames as a unit's streams (every
+For measurements, not tests: `tests/remote/encode_latency.py` times a unit's encoders frame in to packet out as
+`rig.py` feeds them (pipelined, at the cameras' rate) and compares the decoded frames with the originals, for
+several encoder settings in turn. `tests/remote/encode_replay.py` encodes the replay's frames as a unit's streams (every
 camera at once, at a set's pace) at several qualities and times it; the replay plays those streams back
 (`--videos <camera>.hevc`). `tests/remote/bench_decoders.py` times the GPU side's decoders, one camera alone against
 every camera at once.

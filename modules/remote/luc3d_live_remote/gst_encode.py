@@ -5,13 +5,15 @@ hevc_v4l2m2m don't open). Keeps stream.py's contract: gray frames in on
 stdin, the encoded stream out on stdout, and a line "LIVEPKT <n> <bytes>" on
 stderr for each packet, before it is written.
 
-With --chain (stream.JetsonChain: campy's own chain for a Jetson camera,
-as a recording encodes, made low-latency), the gray frames go into it as
-they are. Without, each gray frame becomes NV12 here (its gray levels as Y,
-chroma 128), so no converter rescales the levels, and goes to --encoder:
-no B-frames, a keyframe every --keyint frames and with the stream's
+Without --chain (the default, rig --gst-path nv12), each gray frame becomes
+NV12 here (its gray levels as Y, chroma 128), so no converter rescales the
+levels, and goes to --encoder (on a Jetson the same stream as campy's
+chain gives, ~6 ms sooner): no B-frames, a keyframe every --keyint frames and with the stream's
 parameter sets, constant quantizer (--quality) when the encoder has one.
-Either way the decoder's Y plane is the camera's own gray levels.
+With --chain (rig --gst-path campy, stream.JetsonChain: campy's own chain
+for a Jetson camera, as a recording encodes, made low-latency), the gray
+frames go into it as they are. Either way the decoder's Y plane is the
+camera's own gray levels.
 
 Run by a Python with GStreamer's bindings (gi): usually the system's python3,
 not a virtual environment's. Needs nothing else, not even numpy.
@@ -36,10 +38,13 @@ def Pipeline(a):
 	caps = "video/x-raw,format=NV12,width={},height={},framerate={}/1".format(a.width, a.height, int(round(a.fps)))
 	parse = "h265parse" if a.codec == "hevc" else "h264parse"
 	if enc.startswith("nvv4l2"):
-		# Jetson: into NVMM memory unchanged (NV12 to NV12), then the encoder at constant quantizer
+		# Jetson: into NVMM memory unchanged (NV12 to NV12), then the encoder at one quantizer, set as campy's chain
+		# sets it (a quantizer range of that one value, with a bit rate no frame reaches): its ratecontrol-enable=false
+		# with quant-i-frames / quant-p-frames was ignored on JetPack 6 (every quality gave the same stream)
 		conv = "nvvidconv ! video/x-raw(memory:NVMM),format=NV12"
-		props = ("maxperf-enable=true preset-level=1 num-B-Frames=0 ratecontrol-enable=false quant-i-frames={q} "
-			"quant-p-frames={q} iframeinterval={k} idrinterval={k} insert-sps-pps=true").format(q=a.quality, k=a.keyint)
+		props = ("maxperf-enable=true preset-level=1 num-B-Frames=0 control-rate=variable_bitrate bitrate=4000000000 "
+			"qp-range={q},{q}:{q},{q}:{q},{q} iframeinterval={k} idrinterval={k} insert-sps-pps=true").format(
+			q=a.quality, k=a.keyint)
 	elif enc == "x265enc":
 		conv = "videoconvert"
 		props = "speed-preset=ultrafast tune=zerolatency key-int-max={} option-string=qp={}".format(a.keyint, a.quality)

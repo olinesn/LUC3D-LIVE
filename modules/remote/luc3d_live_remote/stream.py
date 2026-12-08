@@ -21,8 +21,13 @@ start code.
   on AMD and Intel graphics and the Q8B's VA-API driver, NVENC), made
   low-latency, with -stats_mux_pre writing the sizes (ffmpeg 6.1 or newer).
 - GStreamer (gst_encode.py), where ffmpeg has no hardware encoder that
-  works: the Jetson's nvv4l2h265enc, with campy's own settings for it
-  (campy.writer JetsonEncoderArgs, gpuMake "jetson"), made low-latency.
+  works: the Jetson's nvv4l2h265enc. By default each gray frame goes in as
+  NV12 (its gray levels as Y, chroma 128) straight into the encoder's
+  memory (path "nv12"), at the quantizer campy's chain sets: the same
+  stream, ~6 ms sooner (a Jetson AGX Orin's 2 cameras at 60 fps, a set in to
+  its packets out: 14.3 ms median, against 20.2 ms through campy's own chain
+  for it, path "campy": campy.writer JetsonEncoderArgs, gpuMake "jetson", as
+  a recording encodes, made low-latency).
 
 Frames are full range (0-255, colorRange "full"): the decoder's Y plane is
 the camera's own gray levels again.
@@ -150,15 +155,23 @@ def JetsonChain(shape, fps, codec="hevc", quality=26, keyint=60):
 	return chain[:k] + extra + chain[k:]
 
 
-def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=60, python=""):
-	"""The GStreamer helper (gst_encode.py), run by a Python that has GStreamer's bindings (gi): the system's. With
-	campy's Jetson settings when this campy has them (and no other encoder is asked for)."""
+GST_PATHS = ("nv12", "campy")
+
+
+def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=60, python="", path="nv12"):
+	"""The GStreamer helper (gst_encode.py), run by a Python that has GStreamer's bindings (gi): the system's.
+	path "nv12": each gray frame as NV12 into the encoder (encoder, default nvv4l2h265enc), the faster; "campy":
+	campy's own Jetson chain (JetsonChain), as a recording encodes."""
+	if path not in GST_PATHS:
+		raise ValueError("gst path {!r}: one of {}".format(path, ", ".join(GST_PATHS)))
 	h, w = int(shape[0]), int(shape[1])
 	py = python or "/usr/bin/python3"
 	helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gst_encode.py")
 	cmd = [py, helper, "--width", str(w), "--height", str(h), "--fps", str(fps), "--codec", codec,
 		"--quality", str(quality), "--keyint", str(int(keyint))]
-	chain = None if encoder else JetsonChain(shape, fps, codec, quality, keyint)
+	chain = JetsonChain(shape, fps, codec, quality, keyint) if path == "campy" else None
+	if path == "campy" and not chain:
+		raise SystemExit("--gst-path campy: this campy has no Jetson chain (campy.writer.JetsonEncoderArgs)")
 	if chain:
 		cmd += ["--chain", " ".join(chain)]
 	elif encoder:
