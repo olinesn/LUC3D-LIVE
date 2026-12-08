@@ -27,6 +27,16 @@ logged. Both sources must make rows of one layout (the same campy-live
 outputs: cameras, animals, nodes, 3D or not); rows of another are counted,
 not published.
 
+A camera unit (a small computer with a camera or two, several of them
+feeding one GPU side: gpu.py --unit) runs this same program on its own
+cameras, with a stream codec (--codec hevc): each camera one low-latency
+video stream (stream.py), its encoders started with each connection, and
+taking the next sets while earlier ones encode (--encode-depth), so an
+encoder slower than a frame interval still keeps the rate. The
+GPU side then gives each row's host times on its own clock and this unit's
+offset from it, so a row is also timed from its set's last frame on any unit
+(set_to_row_ms), not only from this unit's own.
+
 Logs, in --out: rig-sets.csv (one line per set sent), rig-rows.csv (one line
 per row received, published or not), rig-events.jsonl (connections, switches,
 gaps) and rig-summary.json (latency percentiles, counts, gaps).
@@ -38,13 +48,14 @@ from datetime import datetime
 import numpy as np
 
 from luc3d_feeds import clock, livefeed, liveresults, strictjson
-from luc3d_live_remote import codec, stats, wire
+from luc3d_live_remote import codec, stats, stream, wire
 
 REMOTE, LOCAL = "remote", "local"
+OFFSET_NS = 0 # tests: this process's clock as another computer's would be (--clock-offset-ms)
 
 
 def Now():
-	return clock.HostNs()
+	return clock.HostNs() + OFFSET_NS
 
 
 class Cameras:
@@ -69,9 +80,10 @@ class Cameras:
 		self.bufs = [np.empty(r.shape, r.dtype) for r in readers]
 		self.say("feed: {} cameras, {}".format(len(readers), " ".join(r.cameraName for r in readers)))
 
-	def Hello(self, codec_name, quality):
+	def Hello(self, codec, unit=""):
 		r0 = self.readers[0]
-		return {"rig": socket.gethostname(), "clock": clock.NAME, "codec": codec_name, "quality": quality,
+		return {"rig": socket.gethostname(), "unit": unit or socket.gethostname(), "clock": clock.NAME,
+			"encoding": codec.Describe(), "codec": codec.name, "quality": codec.quality,
 			"frame_rate": float(r0.Info("frameRate") or 0), "contract": __import__("luc3d_feeds").CONTRACT_VERSION,
 			"cameras": [{"name": r.cameraName, "ring": r.name, "shape": list(r.shape), "dtype": r.dtype.str}
 				for r in self.readers]}
@@ -89,7 +101,7 @@ class Cameras:
 			f = r.Read(n, buf)
 			if f is None:
 				return None, None
-			meta.append((f.frameNumber, f.hostTime, f.timeStamp))
+			meta.append((f.frameNumber, f.hostTime + OFFSET_NS, f.timeStamp))
 		return meta, self.bufs
 
 
@@ -102,10 +114,16 @@ class Rig:
 			"encoded_ns", "sent_ns", "bytes", "ack_ns", "gpu_recv_ns", "gpu_rings_ns"])
 		self.rowsLog = stats.Csv(os.path.join(args.out, "rig-rows.csv"), ["frame", "source", "arrived_ns",
 			"last_host_ns", "frame_to_row_ms", "published", "published_ns", "on_time", "gpu_rings_to_row_ms",
-			"gpu_recv_to_rings_ms"])
+			"gpu_recv_to_rings_ms", "set_to_row_ms"])
 		names = args.rings.split(",") if args.rings else [livefeed.RingName(args.feed, i) for i in range(args.cameras)]
 		self.cams = Cameras(names, self.events.say)
-		self.codec = codec.Codec(args.codec, args.quality, threads=args.encode_threads)
+		self.codec = codec.Codec(args.codec, args.quality, threads=args.encode_threads, say=self.events.say,
+			stream_options=dict(encoder=args.encoder, ffmpeg=args.ffmpeg, gpu_make=args.gpu_make, gpu_id=args.gpu_id,
+				vaapi_device=args.vaapi_device, keyint=args.keyint, gst_python=args.gst_python,
+				gst_encoder=args.gst_encoder, gst_path=args.gst_path))
+		self.encodingFor = None # the connection the stream encoders were started for
+		self.encoding = collections.deque() # sets in the stream encoders, oldest first: (n, meta, last host ns, read ns,
+		# put ns, link)
 		self.link = None
 		self.linkLock = threading.Lock()
 		self.sendLock = threading.Lock()
@@ -124,8 +142,9 @@ class Rig:
 		self.ending = False # the recording ended (or the rig side stops): no more switches
 		self.c = dict(sets_sent=0, sets_skipped_busy=0, sets_skipped_unreadable=0, sets_no_link=0, rows_remote=0,
 			rows_remote_late=0, rows_local=0, published_remote=0, published_local=0, published_local_at_deadline=0,
-			rows_other_layout=0, connections=0, switches=0)
+			rows_other_layout=0, connections=0, switches=0, encoder_failures=0)
 		self.lat = {REMOTE: [], LOCAL: []}
+		self.setLat = [] # remote rows, from the set's last frame on any camera (units: through the GPU side's clock)
 		self.parts = {"read_encode_ms": [], "send_ms": [], "ack_ms": [], "gpu_decode_ms": [], "gpu_live_ms": [],
 			"return_ms": []}
 		self.rtt = []
@@ -193,13 +212,22 @@ class Rig:
 				kind, body = wire.Recv(link.sock)
 				now = Now()
 				if kind == b"ROW ":
-					rowN, frame, gpuRecv, gpuRings, gpuSeen = wire.ROW_HEAD.unpack_from(body, 0)
+					rowN, frame, gpuRecv, gpuRings, gpuSeen, unitMinusGpu = wire.ROW_HEAD.unpack_from(body, 0)
 					if self.remoteRowType is None:
 						continue
-					row = np.frombuffer(bytes(body[wire.ROW_HEAD.size:]), self.remoteRowType)[0]
+					row = np.frombuffer(bytearray(body[wire.ROW_HEAD.size:]), self.remoteRowType)[0]
+					if unitMinusGpu:
+						# A unit's row: its host times are on the GPU side's clock; on this one's, for its readers here
+						# (0: none, a camera left out of the set)
+						for f in ("host_ns", "read_ns", "done_ns", "pose3d_ns"):
+							if f in row.dtype.names:
+								v = np.asarray(row[f])
+								row[f] = np.where(v != 0, v + unitMinusGpu, 0)
+					# The set's last frame on any camera
+					setLast = int(np.max(row["host_ns"])) if "host_ns" in row.dtype.names else None
 					last = self.sent.get(frame)
 					if last is None:
-						last = int(np.max(row["host_ns"]))
+						last = setLast
 					ms = (now - last) / 1e6
 					onTime = ms <= self.args.deadline_ms
 					self.c["rows_remote"] += 1
@@ -215,6 +243,9 @@ class Rig:
 					published = False
 					if self.mode == REMOTE or not self.args.fallback_results:
 						published = self.Publish(row, REMOTE, now, last, onTime)
+					setMs = None if setLast is None else (now - setLast) / 1e6
+					if setMs is not None:
+						self.setLat.append(setMs)
 					liveMs = (gpuSeen - gpuRings) / 1e6 if gpuRings else None
 					if gpuRings:
 						self.parts["gpu_live_ms"].append(liveMs)
@@ -222,7 +253,8 @@ class Rig:
 						frame_to_row_ms=round(ms, 3), published=int(published), published_ns=now if published else None,
 						on_time=int(onTime),
 						gpu_rings_to_row_ms=None if liveMs is None else round(liveMs, 3),
-						gpu_recv_to_rings_ms=round((gpuRings - gpuRecv) / 1e6, 3) if gpuRings else None)
+						gpu_recv_to_rings_ms=round((gpuRings - gpuRecv) / 1e6, 3) if gpuRings else None,
+						set_to_row_ms=None if setMs is None else round(setMs, 3))
 				elif kind == b"ACK ":
 					n, gpuRecv, gpuRings = wire.ACK.unpack(bytes(body))
 					sent = self.inFlightSent.pop(n, None)
@@ -234,7 +266,8 @@ class Rig:
 				elif kind == b"DESC":
 					self.MakePublisher(strictjson.loads(bytes(body).decode("utf-8")), REMOTE)
 				elif kind == b"PING":
-					self.SendOn(link, b"PONG", bytes(body))
+					# The sender's time echoed, and this side's: the GPU side learns this clock's offset from it
+					self.SendOn(link, b"PONG", wire.PING.pack(wire.PING.unpack(bytes(body))[0], Now()))
 				elif kind == b"PONG":
 					t, = wire.PING.unpack(bytes(body))[:1]
 					self.rtt.append((now - t) / 1e6)
@@ -283,7 +316,7 @@ class Rig:
 			wire.Tune(sock)
 			link = _Link(sock)
 			try:
-				hello = self.cams.Hello(self.args.codec, self.args.quality)
+				hello = self.cams.Hello(self.codec, self.args.unit_name)
 				wire.SendJson(sock, b"HELO", hello)
 			except OSError:
 				sock.close()
@@ -390,7 +423,13 @@ class Rig:
 		poll = a.poll_ms / 1000
 		ended = False
 		while not self.stop.is_set():
+			if self.encoding:
+				self.Harvest()
+			if a.seconds and self.c["sets_sent"] and time.monotonic() - self.t0 > a.seconds:
+				self.Finish()
+				break
 			if self.cams.Ended():
+				self.Finish()
 				ended = True
 				break
 			n = self.cams.Newest()
@@ -401,14 +440,31 @@ class Rig:
 			if link is None or not link.alive:
 				self.c["sets_no_link"] += n - last
 				last = n
+				if self.encodingFor is not None:
+					self.codec.Reset() # nobody to send to: the next connection starts new streams
+					self.encodingFor = None
+					self.encoding.clear()
 				time.sleep(poll)
 				continue
+			if self.codec.Stream() and self.encodingFor is not link:
+				# A new connection: new encoders, so its first frame is a keyframe its new decoders can start from
+				self.encoding.clear()
+				t = time.monotonic()
+				cmd = self.codec.Start([r.shape for r in self.cams.readers], self.frameRate,
+					[r.cameraName for r in self.cams.readers])
+				self.encodingFor = link
+				self.events("encoders", cameras=len(self.cams.readers), codec=self.codec.name,
+					quality=self.codec.quality, start_ms=round((time.monotonic() - t) * 1e3, 1), cmd=cmd[:600])
 			if len(self.inFlightSent) >= a.in_flight:
 				# Still sending: skip to the newest when there is room, never queue
 				oldest = min(self.inFlightSent.values(), key=lambda v: v[1])
 				if (Now() - oldest[1]) / 1e6 > a.ack_timeout_ms:
 					self.inFlightSent = {}
 					self.events("acks overdue, sending again", quiet=True)
+				time.sleep(poll)
+				continue
+			if self.codec.Stream() and len(self.encoding) >= a.encode_depth:
+				# The encoders still hold --encode-depth sets: the same, skip to the newest when there is room
 				time.sleep(poll)
 				continue
 			if last and n > last + 1:
@@ -420,34 +476,84 @@ class Rig:
 				self.c["sets_skipped_unreadable"] += 1
 				continue
 			lastHost = max(m[1] for m in meta)
-			payloads = self.codec.Encode(frames)
-			tEnc = Now()
-			cams = [(m[0], m[1], m[2], self.codec.code) for m in meta]
-			try:
-				sent = Now()
-				self.inFlightSent[n] = (lastHost, sent, tRead, tEnc, sum(len(p) for p in payloads))
-				self.sent[n] = lastHost
-				with link.lock:
-					wire.Send(link.sock, b"SET ", wire.PackSet(n, sent, cams, payloads))
-				tSent = Now()
-			except OSError as e:
-				self.events("send failed", error=str(e)[:200])
-				self.Drop(link)
+			if self.codec.Stream():
+				# Into the encoders, and sent once their packets are out (Harvest), while the next sets go in: an
+				# encoder slower than a frame interval (a Jetson's, ~20 ms a 1280 x 1024 frame) still keeps the rate
+				try:
+					self.codec.Put(frames, [m[0] for m in meta])
+				except RuntimeError as e:
+					self.EncoderFailed(e)
+					continue
+				self.encoding.append((n, meta, lastHost, tRead, Now(), link))
 				continue
-			self.c["sets_sent"] += 1
-			self.parts["read_encode_ms"].append((tEnc - lastHost) / 1e6)
-			self.parts["send_ms"].append((tSent - sent) / 1e6)
-			if len(self.sent) > 4096:
-				for k in sorted(self.sent)[:2048]:
-					del self.sent[k]
-			if a.seconds and self.c["sets_sent"] and time.monotonic() - self.t0 > a.seconds:
-				break
+			try:
+				payloads = self.codec.Encode(frames, [m[0] for m in meta])
+			except RuntimeError as e:
+				self.EncoderFailed(e)
+				continue
+			self.Ship(link, n, meta, payloads, lastHost, tRead, Now())
 		return ended
+
+	def Harvest(self):
+		"""Sends the sets whose packets are all out of the stream encoders, oldest first."""
+		while self.encoding:
+			n, meta, lastHost, tRead, tPut, link = self.encoding[0]
+			if not link.alive:
+				self.encoding.clear() # their connection is gone (the next one starts new encoders)
+				return
+			if not self.codec.Ready():
+				if (Now() - tPut) / 1e6 > self.args.encode_timeout_ms:
+					self.EncoderFailed(RuntimeError("no packets for set {} in {} ms".format(n,
+						self.args.encode_timeout_ms)))
+				return
+			self.encoding.popleft()
+			try:
+				payloads = self.codec.Take([m[0] for m in meta], timeout=1)
+			except RuntimeError as e:
+				self.EncoderFailed(e)
+				return
+			self.Ship(link, n, meta, payloads, lastHost, tRead, Now())
+
+	def Finish(self, wait_s=1.0):
+		# The sets still in the encoders when the recording ends: sent once their packets are out
+		t_end = time.monotonic() + wait_s
+		while self.encoding and time.monotonic() < t_end:
+			self.Harvest()
+			time.sleep(self.args.poll_ms / 1000)
+
+	def EncoderFailed(self, e):
+		# A stream's encoder failed: new ones for the next set (their first frame a keyframe)
+		self.c["encoder_failures"] += 1
+		self.events("encoder failed", error=str(e)[:300])
+		self.encodingFor = None
+		self.encoding.clear()
+
+	def Ship(self, link, n, meta, payloads, lastHost, tRead, tEnc):
+		"""Sends a set's payloads."""
+		cams = [(m[0], m[1], m[2], self.codec.code) for m in meta]
+		try:
+			sent = Now()
+			self.inFlightSent[n] = (lastHost, sent, tRead, tEnc, sum(len(p) for p in payloads))
+			self.sent[n] = lastHost
+			with link.lock:
+				wire.Send(link.sock, b"SET ", wire.PackSet(n, sent, cams, payloads))
+			tSent = Now()
+		except OSError as e:
+			self.events("send failed", error=str(e)[:200])
+			self.Drop(link)
+			return
+		self.c["sets_sent"] += 1
+		self.parts["read_encode_ms"].append((tEnc - lastHost) / 1e6)
+		self.parts["send_ms"].append((tSent - sent) / 1e6)
+		if len(self.sent) > 4096:
+			for k in sorted(self.sent)[:2048]:
+				del self.sent[k]
 
 	def Run(self):
 		a = self.args
 		self.cams.Attach(a.wait_sec)
 		fr = float(self.cams.readers[0].Info("frameRate") or 0) or a.frame_rate
+		self.frameRate = fr
 		self.frameNs = 1e9 / fr if fr else None
 		self.t0 = time.monotonic()
 		if a.fallback_results:
@@ -459,7 +565,7 @@ class Rig:
 		if a.fallback_results:
 			threading.Thread(target=self.Fallback, daemon=True).start()
 		self.events("start", host=socket.gethostname(), cameras=len(self.cams.names), frame_rate=fr,
-			codec=a.codec, quality=a.quality, fallback=a.fallback_results or None)
+			codec=a.codec, quality=self.codec.quality, fallback=a.fallback_results or None)
 		ended = False
 		try:
 			ended = self.Send()
@@ -477,6 +583,7 @@ class Rig:
 					pass
 			self.stop.set()
 			time.sleep(0.2)
+			self.codec.Reset()
 			if self.publisher is not None:
 				self.publisher.Close()
 			self.Summary()
@@ -485,8 +592,9 @@ class Rig:
 			self.events.Close()
 
 	def Summary(self):
-		s = dict(counts=self.c, codec=self.args.codec, quality=self.args.quality, deadline_ms=self.args.deadline_ms,
+		s = dict(counts=self.c, codec=self.args.codec, quality=self.codec.quality, deadline_ms=self.args.deadline_ms,
 			frame_to_row_ms={k: stats.Percentiles(v, (50, 90, 99, 99.9)) for k, v in self.lat.items()},
+			set_to_row_ms=stats.Percentiles(self.setLat, (50, 90, 99, 99.9)), encoding=self.codec.Describe(),
 			parts_ms={k: stats.Percentiles(v) for k, v in self.parts.items()}, rtt_ms=stats.Percentiles(self.rtt),
 			gaps=dict(n=len(self.gaps), total_ms=round(sum(g["ms"] for g in self.gaps), 1),
 				longest_ms=max((g["ms"] for g in self.gaps), default=0), first=self.gaps[:20]),
@@ -511,11 +619,36 @@ def Parser():
 	p.add_argument("--rings", default="", help="Or the camera rings' names, comma-separated")
 	p.add_argument("--listen", default="127.0.0.1:47400", help="Where the GPU side connects: "
 		"127.0.0.1 for the relay (through ssh), or, with a firewall opening, this computer's address")
-	p.add_argument("--codec", default="jpeg", choices=sorted(wire.CODECS))
-	p.add_argument("--quality", type=int, default=90, help="JPEG quality")
+	p.add_argument("--codec", default="jpeg", choices=sorted(wire.CODECS), help="jpeg (a picture a frame), hevc or "
+		"h264 (a low-latency video stream a camera, for camera units: stream.py), or raw")
+	p.add_argument("--quality", type=int, default=None, help="JPEG quality (default 90); for hevc/h264, campy's: CRF "
+		"on the CPU, the quantizer on a GPU (default 26 / 23)")
+	p.add_argument("--encoder", default="ffmpeg", choices=["ffmpeg", "gst"], help="Streams: ffmpeg with campy's "
+		"encoder settings, or GStreamer (gst_encode.py: the Jetson's nvv4l2h265enc)")
+	p.add_argument("--gpu-make", default="", help="Streams through ffmpeg: campy's gpuMake (vaapi, nvidia, intel, "
+		"amd), or none for the CPU (libx265 / libx264)")
+	p.add_argument("--gpu-id", type=int, default=0)
+	p.add_argument("--vaapi-device", default="/dev/dri/renderD128")
+	p.add_argument("--keyint", type=int, default=3600, help="Streams: a keyframe every this many frames (and at each "
+		"connection). 3600, once a minute at 60 fps: keyframes once a second made the slowest 1 %% of rows "
+		"~9 ms later (p99 56-59 -> 47-49 ms on two units); TCP loses nothing, so none is needed sooner")
+	p.add_argument("--ffmpeg", default="", help="Streams: the ffmpeg (6.1 or newer; default the system's, else "
+		"imageio-ffmpeg's)")
+	p.add_argument("--gst-python", default="", help="--encoder gst: a Python with GStreamer's bindings "
+		"(default /usr/bin/python3)")
+	p.add_argument("--gst-encoder", default="", help="--encoder gst: the element (default nvv4l2h265enc)")
+	p.add_argument("--gst-path", default="nv12", choices=list(stream.GST_PATHS), help="--encoder gst: nv12 (each gray "
+		"frame as NV12 straight into the encoder: a Jetson AGX Orin's 2 cameras, a set in to its packets out 14.3 ms "
+		"median) or campy (campy's own Jetson chain, as a recording encodes: the same stream, 20.2 ms)")
+	p.add_argument("--unit-name", default="", help="This unit's name in the GPU side's logs (default the host name)")
+	p.add_argument("--clock-offset-ms", type=float, default=0, help=argparse.SUPPRESS) # tests: another computer's clock
 	p.add_argument("--encode-threads", type=int, default=8)
 	p.add_argument("--in-flight", type=int, default=2, help="Sets on their way at most; newer ones wait or are skipped")
 	p.add_argument("--ack-timeout-ms", type=float, default=500)
+	p.add_argument("--encode-depth", type=int, default=3, help="Stream codecs: sets in the encoders at once at most "
+		"(an encoder slower than a frame interval still keeps the rate); newer ones wait or are skipped")
+	p.add_argument("--encode-timeout-ms", type=float, default=5000, help="Stream codecs: an encoder with no packet "
+		"for a set this long has failed (new ones for the next set)")
 	p.add_argument("--deadline-ms", type=float, default=50, help="A remote row later than this after its set's "
 		"last frame is late")
 	p.add_argument("--switch-ms", type=float, default=100, help="With a fallback: switch to it after this long "
@@ -542,4 +675,6 @@ def Main(argv=None):
 	args = Parser().parse_args(argv)
 	if not args.out:
 		args.out = "rig-remote-" + datetime.now().strftime("%Y%m%d_%H%M%S")
+	global OFFSET_NS
+	OFFSET_NS = int(args.clock_offset_ms * 1e6)
 	Rig(args).Run()

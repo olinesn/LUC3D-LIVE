@@ -63,6 +63,67 @@ luc3d-live-remote rig --feed live --cameras 8 --fallback-results live-local-resu
 Both sides take the same campy-live outputs: the fallback must be started with the same cameras, animals, skeleton
 and 3D (or none), or its rows are counted and not published (one ring, one row layout).
 
+## Camera units: several small computers into one GPU
+
+A rig with no GPU can be built from camera units: each a small Linux computer (a PoE single-board computer) with its
+own camera or two, every unit's cameras triggered together. Each unit runs the rig side on its own cameras with a
+video stream codec, and one GPU side (a lab server, or a cluster job) takes them all:
+
+```
+unit 1: campy ──rings──▶ rig side ──HEVC──┐
+unit 2: campy ──rings──▶ rig side ──HEVC──┼──▶ GPU side ──rings──▶ campy-live (all cameras) ──▶ rows to every unit
+unit 3: ...                               ┘
+```
+
+- **Streams, not pictures** (`--codec hevc` or `h264`): each camera is one low-latency video stream (`stream.py`), about
+  35 times fewer bytes than JPEG, for units on a shared network. No B-frames and no lookahead: each frame's packet comes
+  back from the encoder as soon as it has the frame, and the GPU side decodes it as soon as it has the packet. Each new
+  connection starts new encoders, so its first frame is a keyframe; `--keyint` (3600, once a minute at 60 fps) adds one
+  every so many frames. Once a second, the keyframes made the slowest 1 % of rows ~9 ms later, and TCP loses nothing,
+  so none is needed sooner.
+- **The encoder is campy's own**, as a recording on that computer encodes: ffmpeg with campy's settings
+  (`campy.writer.EncoderArgs`: libx265 on the CPU, `--gpu-make vaapi` for AMD and Intel graphics and VA-API boards,
+  `nvidia`, ...), or on a Jetson GStreamer (`--encoder gst`), made low-latency. On a Jetson each gray frame goes
+  into the encoder as NV12 by default (`--gst-path nv12`, its gray levels as Y), at the quantizer campy's chain
+  would use; `--gst-path campy` runs campy's own chain for it (`JetsonEncoderArgs`), as a recording encodes, which
+  takes longer. Frames stay full range: the GPU side's frames are the cameras' own gray levels. Needs ffmpeg 6.1 or
+  newer on the unit, and PyAV on the GPU side. On an ARM unit, libx265 4.x runs in plain C (`asm=0`), because its
+  ARM assembly gives wrong frames (a block that turns from white to black stays white); that is several times
+  slower, so an ARM unit should encode on its hardware.
+- **Sets go into the encoders while earlier ones encode** (`--encode-depth`, 3): a set is sent once all its
+  cameras' packets are out, and the next sets go in meanwhile, so an encoder slower than a frame interval still keeps
+  the cameras' rate (a Jetson's takes 14-20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set
+  that comes while the encoders hold that many is skipped and counted, as with `--in-flight`. No packets for
+  `--encode-timeout-ms` (5000): new encoders.
+- **One clock**: campy-live pairs the cameras' frames by host time, and each unit has its own clock. The GPU side
+  learns each unit's offset from its own clock (the PING/PONG with the shortest round trip of the last 40) and writes
+  each frame's host time on its own clock; each row goes back with that offset, so the unit publishes it on its own
+  clock. Frame numbers need not agree across units: each row is matched to the unit's own set by its first camera's
+  frame number (`cam_frame`). The units' triggers must fire together (a shared trigger, or PTP-scheduled pulses):
+  that is not this module's.
+- **A unit that drops out**: campy-live leaves its cameras out of the sets after `--stall-ms`, and the other units'
+  results keep coming. Give campy-live a short one for units (`-- --stall-ms 50`; the default, 1 s, is for cameras
+  that write their rings on the same computer). It takes them back when their frames come again.
+- **Camera names** must differ across units: a unit whose cameras' names another unit has is refused, and told why.
+
+On each unit:
+
+```bash
+luc3d-live-remote rig --feed live --cameras 2 --codec hevc --gpu-make vaapi --quality 26 --unit-name unit3 \
+  --listen 0.0.0.0:47400        # or 127.0.0.1:47400 behind the relay
+```
+
+On the GPU computer, the units in camera order (`#2`: that unit's cameras):
+
+```bash
+luc3d-live-remote gpu --unit tcp:unit1:47400#2 --unit tcp:unit2:47400#2 --unit ssh:user@unit3#2 --cameras 6 \
+  --key ~/.ssh/luc3d_remote --until 18:00 --out remote-logs -- --stall-ms 50 --model sleap ...
+```
+
+To check a setup end to end, `replay --stamp` writes each frame's number into its top-left corner and
+`gpu --check-stamps` reads it back after decoding; `replay --start-at <unix time>` starts the replays on several units
+together.
+
 ## When the link fails
 
 | What happens | What the rig publishes | What is logged |
@@ -75,8 +136,9 @@ and 3D (or none), or its rows are counted and not published (one ring, one row l
 
 Logs, on the rig (`--out`): `rig-sets.csv` (each set sent: read, encoded, sent, acknowledged), `rig-rows.csv` (each row
 received, from either source, published or not), `rig-events.jsonl` and `rig-summary.json` (latency percentiles per
-source, the parts of the delay, counts, gaps). On the GPU computer: `gpu-sets.csv`, `gpu-events.jsonl`,
-`gpu-summary.json` and campy-live's own folder.
+source, the parts of the delay, counts, gaps; on a unit also `set_to_row_ms`, from the set's last frame on any unit).
+On the GPU computer: `gpu-sets.csv`, `gpu-events.jsonl`, `gpu-summary.json` (with units: each unit's counts, decode
+times and clock offset) and campy-live's own folder.
 
 ## Tests
 
@@ -85,3 +147,19 @@ through JPEG and raw with the frames' own pixels and host times; with no GPU sid
 through a relay that stalls for 0.5 s and then drops the connection, every frame gets a row within the deadline, in
 order, and the GPU side's rows take over again once it reconnects; and through ssh to an sshd of the test's own on
 loopback, with the key restricted to the relay, rows come back and the key gets no `-R`, no `-W` and no command.
+
+`tests/remote/test_remote_units.py` runs two units, each with its own cameras, frame numbers and a clock 300 ms ahead
+or 250 ms behind, into one GPU side, with a stand-in for campy-live that pairs the cameras by host time: each unit's
+clock is learnt, every stamped frame number reads back after decoding, the sets pair across units, each unit's rows
+come back matched to its own sets and on its own clock, a unit whose connection is cut comes back with new streams,
+and two units with the same camera names are refused. The stream codecs on their own: one packet a frame, each
+decoded from its own packet, a keyframe at each start (on a Jetson, both `--gst-path`s, and a coarser quality
+giving a smaller stream on each). `tests/test_live_stall_ms.py`:
+campy-live leaves out a unit held for 300 ms after `--stall-ms 50`, and with the default waits the whole 300 ms.
+
+For measurements, not tests: `tests/remote/encode_latency.py` times a unit's encoders frame in to packet out as
+`rig.py` feeds them (pipelined, at the cameras' rate) and compares the decoded frames with the originals, for
+several encoder settings in turn. `tests/remote/encode_replay.py` encodes the replay's frames as a unit's streams (every
+camera at once, at a set's pace) at several qualities and times it; the replay plays those streams back
+(`--videos <camera>.hevc`). `tests/remote/bench_decoders.py` times the GPU side's decoders, one camera alone against
+every camera at once.

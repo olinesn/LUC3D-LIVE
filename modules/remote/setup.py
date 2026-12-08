@@ -8,8 +8,10 @@ setup(
 	license="MIT",
 	packages=find_packages(include=["luc3d_live_remote", "luc3d_live_remote.*"]),
 	python_requires=">=3.11",
-	# The GPU side also needs the pose module (campy-live) in its environment
-	install_requires=["luc3d-live-feeds", "numpy", "opencv-python-headless"],
+	# The GPU side also needs the pose module (campy-live) in its environment; the stream codecs (camera units,
+	# --codec hevc/h264) need campy on the unit (its encoder settings) and ffmpeg 6.1 or newer there, and PyAV on
+	# the GPU side to decode
+	install_requires=["luc3d-live-feeds", "numpy", "opencv-python-headless", "av"],
 	entry_points={
 		"luc3d_live.modules": ["remote = luc3d_live_remote.module:MODULE"],
 		"console_scripts": ["luc3d-live-remote = luc3d_live_remote.__main__:Main"],

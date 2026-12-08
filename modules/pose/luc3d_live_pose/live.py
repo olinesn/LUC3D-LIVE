@@ -81,14 +81,18 @@ A camera that stops, or loses a frame
 -------------------------------------
 A set pairs the frames of one trigger pulse, by frame number. A camera
 whose feed ends (it was unplugged or lost: campy records on with the
-others) or that sends no frame for STALL_S (1 s) while the others send
-half a second of frames is left out of the sets, said once on the
+others) or that sends no frame for --stall-ms (1 s) while the others send
+half a second of frames (or frames for as long, if --stall-ms is shorter)
+is left out of the sets, said once on the
 console: tracking and 3D go on with the other cameras, and its columns in
 those sets are empty (cam_frame -1, host_ns 0, keypoints NaN, members -1).
 A camera whose feed says it is lost (cameraReconnect: it was unplugged,
 and campy waits for it) is left out at once, at the next look (every
 WATCH_S), not after STALL_S: the sets of the other cameras would otherwise
-wait a second for it, and that second go untracked.
+wait a second for it, and that second go untracked. Cameras that send
+their frames over a network (camera units through luc3d-live-remote) stall
+on any hold-up of their link: a short --stall-ms (50) keeps the other
+cameras' results coming meanwhile.
 A stalled or lost camera is taken back once its frames come again. Every camera
 pausing at once (the trigger's pause, between a Pico's bouts) is not a
 stall: nothing is left out, and the sets go on after it as before.
@@ -405,8 +409,9 @@ class Cameras:
 	frames again: tracking goes on with the others meanwhile.
 	"""
 
-	def __init__(self, names, poll=0.0005, say=None):
+	def __init__(self, names, poll=0.0005, say=None, stall_s=None):
 		self.names = list(names)
+		self.stall = STALL_S if stall_s is None else float(stall_s) # left out after no frame for this long
 		self.poll = poll
 		self.say = say or Say
 		self.readers = [None] * len(self.names)
@@ -490,7 +495,8 @@ class Cameras:
 		rate = self.readers[0].Info("frameRate")
 		if rate and rate > 0:
 			self.halfFrame = 0.5e9 / rate
-			self.stallFrames = max(3, int(round(rate * 0.5)))
+			# the others' frames meanwhile: half a second's, or the stall's if shorter
+			self.stallFrames = max(3, int(round(rate * min(0.5, self.stall))))
 		now = time.monotonic()
 		self.seen = [r.Latest() for r in self.readers]
 		self.movedAt = [now] * len(self.readers)
@@ -627,12 +633,12 @@ class Cameras:
 		for i in list(self.active):
 			if len(self.active) < 2:
 				break
-			# Not moved for STALL_S (or ended), while the others sent half a second of frames: every camera
+			# Not moved for --stall-ms (or ended), while the others sent frames meanwhile: every camera
 			# pausing at once (the trigger's pause) is not that
 			# The feed saying its camera is lost (unplugged, campy waiting for it): at once, without waiting for
 			# STALL_S, which would hold every camera's sets back that long
 			ended, lost = self.readers[i].Ended(), self.readers[i].Lost()
-			if lost or (ended or now - self.movedAt[i] >= STALL_S) and newest - self.snap[i] >= self.stallFrames:
+			if lost or (ended or now - self.movedAt[i] >= self.stall) and newest - self.snap[i] >= self.stallFrames:
 				self.Leave(i, "lost" if lost else "ended" if ended else "stalled", now)
 		back = [i for i, why in self.left.items() if why in ("stalled", "lost") and self.movedAt[i] > self.leftAt[i]
 			and not self.readers[i].Ended()]
@@ -654,7 +660,9 @@ class Cameras:
 		self.leftAt[i] = now
 		self.run = 0
 		if self.buffer is not None:
-			self.buffer[i] = 0 # the model gets a blank frame for it, and its results are dropped (Log.Row)
+			# The model gets a blank frame for it, and its results are dropped (Log.Row). In place: the buffer is a
+			# list of each camera's view (HostViews), and taking the camera back reads its frames into that view
+			self.buffer[i][...] = 0
 		self.Event(i, "left out", why=why, frame=self.seen[i])
 		others = ", ".join(self.Name(j) for j in self.active)
 		if why == "lost":
@@ -3316,7 +3324,7 @@ def Run(args):
 		# came, they held up its first sets (the Jetson AGX Orin's replay check: 1-3 sets skipped)
 		from campy import pose3d
 		pose3d.StartFast()
-	cameras = Cameras(names, poll=args.poll_ms / 1e3)
+	cameras = Cameras(names, poll=args.poll_ms / 1e3, stall_s=args.stall_ms / 1e3)
 	log = worker = clock = session = moved = None
 	frozen = False # SetAsideGarbage froze the start-up objects: given back at the end (Run may run in a test's process)
 	# What campy-live-session.json says of the models, campy and the computer,
@@ -4057,6 +4065,10 @@ def Parser():
 		"that started campy-live, before campy-acquire) ends first. Once the feed is there, campy-live tracks on to its "
 		"end whatever that program does.")
 	p.add_argument("--poll-ms", type=float, default=0.5, help="How often to look for a new set.")
+	p.add_argument("--stall-ms", type=float, default=STALL_S * 1e3, help="A camera that sends no frame for this long "
+		"while the others go on is left out of the sets till its frames come again (tracking goes on with the others). "
+		"Short (50) for cameras that send over a network (camera units): a hold-up of one link then stops no other "
+		"camera's results for longer.")
 	p.add_argument("--report-sec", type=float, default=10, help="Say how it goes this often; 0: only at the end.")
 	p.add_argument("--nice", type=int, default=0, help="Lower this program's CPU priority by this much (POSIX).")
 	p.add_argument("--cpus", default="auto", help="The CPUs campy-live runs on: auto (on a CPU with performance and \
