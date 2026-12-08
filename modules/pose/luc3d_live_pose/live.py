@@ -654,7 +654,9 @@ class Cameras:
 		self.leftAt[i] = now
 		self.run = 0
 		if self.buffer is not None:
-			self.buffer[i] = 0 # the model gets a blank frame for it, and its results are dropped (Log.Row)
+			# The model gets a blank frame for it, and its results are dropped (Log.Row). In place: the buffer is a
+			# list of each camera's view (HostViews), and taking the camera back reads its frames into that view
+			self.buffer[i][...] = 0
 		self.Event(i, "left out", why=why, frame=self.seen[i])
 		others = ", ".join(self.Name(j) for j in self.active)
 		if why == "lost":
