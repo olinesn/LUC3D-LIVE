@@ -36,8 +36,9 @@ STREAMS = (".hevc", ".h265", ".h264")
 def Decode(path, n, cache=""):
 	if path.endswith(".npy"):
 		# Frames already decoded (another computer's --cache): frames x height x width [x 1]
+		# Into memory, as a copy: a mapped file's frames are read-only, and --stamp writes into them
 		frames = np.load(path, mmap_mode="r")[:n]
-		return np.ascontiguousarray(frames).reshape(frames.shape[:3] + (1,))
+		return np.array(frames).reshape(frames.shape[:3] + (1,))
 	if cache:
 		npy = os.path.join(cache, os.path.basename(os.path.dirname(path)) + "_" + os.path.basename(path) +
 			".{}.npy".format(n))

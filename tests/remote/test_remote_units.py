@@ -126,6 +126,19 @@ def test_x265_4_runs_in_plain_c_on_arm():
 	assert params.endswith(":asm=0") == plain, (platform.machine(), stream.X265Version(stream.Ffmpeg()), params)
 
 
+def test_replay_stamps_frames_read_from_a_npy(tmp_path):
+	# Frames another computer decoded (--cache) come as a .npy, mapped read-only: --stamp writes into them. Before,
+	# a unit's replay failed at its first frame (assignment destination is read-only)
+	from luc3d_live_remote import replay, stream
+	p = str(tmp_path / "Camera0.600.npy")
+	np.save(p, np.full((3,) + SHAPE[:2], 50, np.uint8))
+	frames = replay.Decode(p, 2)
+	assert frames.shape == (2,) + SHAPE and frames.flags.writeable
+	stream.Stamp(frames[1][:, :, 0], 5)
+	assert stream.ReadStamp(frames[1][:, :, 0]) == 5
+	assert np.load(p)[1, 0, 0] == 50 # the file itself unchanged
+
+
 @pytest.mark.alone # timed
 def test_sets_go_into_the_encoders_while_earlier_ones_encode():
 	"""Codec.Put / Ready / Take, as the rig side uses them: two cameras whose encoders take 40 ms a frame (a Jetson's

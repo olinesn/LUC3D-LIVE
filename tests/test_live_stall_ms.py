@@ -28,7 +28,9 @@ def Run(tag, stall_s):
 	done = threading.Event()
 	try:
 		assert cams.Attach(wait=5)
-		out = np.empty((4, 16, 20, 1), np.uint8)
+		# As campy-live's run passes it: a list of each camera's view of one buffer (HostViews)
+		buffer = np.full((4, 16, 20, 1), 7, np.uint8)
+		out = [buffer[k] for k in range(4)]
 
 		def Read():
 			while not done.is_set():
@@ -56,7 +58,7 @@ def Run(tag, stall_s):
 		cams.Close()
 		for w in writers:
 			w.Close()
-	return got, said, cams
+	return got, said, cams, out
 
 
 def LongestWait(got, first, last):
@@ -67,7 +69,7 @@ def LongestWait(got, first, last):
 
 @pytest.mark.alone # times gaps of tens of ms: beside other tests' load, a slow loop can pass for one
 def test_a_unit_held_for_300_ms_is_left_out_after_the_stall_ms(tmp_path):
-	got, said, cams = Run("st{}".format(id(tmp_path) % 100000), 0.05)
+	got, said, cams, out = Run("st{}".format(id(tmp_path) % 100000), 0.05)
 	# Left out after about 50 ms, and the first unit's sets came on meanwhile
 	assert sum("No frame from Camera2" in s or "No frame from Camera3" in s for s in said) == 2, said
 	assert LongestWait(got, 50, 100) < 0.15, LongestWait(got, 50, 100)
@@ -78,11 +80,14 @@ def test_a_unit_held_for_300_ms_is_left_out_after_the_stall_ms(tmp_path):
 	assert sum("frames came again" in s for s in said) == 2, said
 	back = [g for g in got if g[1] > 100]
 	assert back and all(g[2] == [g[1]] * 4 for g in back), back[:5]
+	# Its view was blanked in place while left out, and it is still the buffer's view: before, it became the
+	# number 0 and taking the camera back failed (copyto() argument 1 must be a numpy.ndarray, not int)
+	assert all(isinstance(v, np.ndarray) and v.base is not None for v in out), [type(v) for v in out]
 
 
 @pytest.mark.alone
 def test_the_default_stall_waits_for_the_held_unit(tmp_path):
-	got, said, cams = Run("sd{}".format(id(tmp_path) % 100000), None)
+	got, said, cams, out = Run("sd{}".format(id(tmp_path) % 100000), None)
 	assert not any("No frame from" in s for s in said), said
 	# Every set waits for the held cameras: one wait of about the hold's 300 ms, then the frames since, at once
 	assert LongestWait(got, 50, 100) > 0.25, LongestWait(got, 50, 100)
