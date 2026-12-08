@@ -87,7 +87,7 @@ def X265PlainC(machine, version):
 
 
 def EncoderCommand(ffmpeg, shape, fps, codec="hevc", quality=26, gpu_make="", gpu_id=0,
-		vaapi_device="/dev/dri/renderD128", keyint=60):
+		vaapi_device="/dev/dri/renderD128", keyint=3600):
 	"""(ffmpeg command, environment) encoding gray frames of shape (h, w, 1) from stdin to stdout as codec ("hevc"
 	or "h264"), with campy's settings for gpu_make ("" for the CPU, "vaapi", "nvidia", "intel", "amd") at quality
 	(CRF on the CPU, QP on the GPUs), made low-latency."""
@@ -126,7 +126,7 @@ def EncoderCommand(ffmpeg, shape, fps, codec="hevc", quality=26, gpu_make="", gp
 	return cmd, env
 
 
-def JetsonChain(shape, fps, codec="hevc", quality=26, keyint=60):
+def JetsonChain(shape, fps, codec="hevc", quality=26, keyint=3600):
 	"""campy's own GStreamer chain for a Jetson camera (campy.writer JetsonEncoderArgs, as a recording encodes), from
 	its frame parser to its stream parser, made low-latency (no B-frames, the encoder's clocks up, a keyframe every
 	keyint frames); None with a campy that has none."""
@@ -158,7 +158,7 @@ def JetsonChain(shape, fps, codec="hevc", quality=26, keyint=60):
 GST_PATHS = ("nv12", "campy")
 
 
-def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=60, python="", path="nv12"):
+def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=3600, python="", path="nv12"):
 	"""The GStreamer helper (gst_encode.py), run by a Python that has GStreamer's bindings (gi): the system's.
 	path "nv12": each gray frame as NV12 into the encoder (encoder, default nvv4l2h265enc), the faster; "campy":
 	campy's own Jetson chain (JetsonChain), as a recording encodes."""

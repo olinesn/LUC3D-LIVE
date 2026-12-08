@@ -55,11 +55,11 @@ class Codec:
 		for shape, name in zip(shapes, names):
 			if o.get("encoder", "ffmpeg") == "gst":
 				cmd, env = stream.GstCommand(shape, fps, self.name, self.quality, o.get("gst_encoder", ""),
-					o.get("keyint", 60), o.get("gst_python", ""), o.get("gst_path", "nv12"))
+					o.get("keyint", 3600), o.get("gst_python", ""), o.get("gst_path", "nv12"))
 			else:
 				cmd, env = stream.EncoderCommand(stream.Ffmpeg(o.get("ffmpeg", "")), shape, fps, self.name, self.quality,
 					o.get("gpu_make", ""), o.get("gpu_id", 0), o.get("vaapi_device", "/dev/dri/renderD128"),
-					o.get("keyint", 60))
+					o.get("keyint", 3600))
 			encs.append(stream.Encoder(cmd, env, name=name, say=self.say))
 		self.encoders = encs
 		return " ".join(cmd)

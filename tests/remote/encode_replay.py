@@ -34,7 +34,7 @@ def Main(argv=None):
 	p.add_argument("--quality", default="26", help="comma-separated")
 	p.add_argument("--encoder", default="ffmpeg", choices=["ffmpeg", "gst"])
 	p.add_argument("--gpu-make", default="", help="campy's gpuMake for ffmpeg (vaapi, nvidia, intel, amd; default CPU)")
-	p.add_argument("--keyint", type=int, default=60)
+	p.add_argument("--keyint", type=int, default=3600)
 	p.add_argument("--out", required=True)
 	a = p.parse_args(argv)
 	clips = [np.load(f, mmap_mode="r")[:a.frames] for f in a.npy]

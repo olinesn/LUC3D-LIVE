@@ -629,8 +629,9 @@ def Parser():
 		"amd), or none for the CPU (libx265 / libx264)")
 	p.add_argument("--gpu-id", type=int, default=0)
 	p.add_argument("--vaapi-device", default="/dev/dri/renderD128")
-	p.add_argument("--keyint", type=int, default=60, help="Streams: a keyframe every this many frames (and at each "
-		"connection)")
+	p.add_argument("--keyint", type=int, default=3600, help="Streams: a keyframe every this many frames (and at each "
+		"connection). 3600, once a minute at 60 fps: keyframes once a second made the slowest 1 %% of rows "
+		"~9 ms later (p99 56-59 -> 47-49 ms on two units); TCP loses nothing, so none is needed sooner")
 	p.add_argument("--ffmpeg", default="", help="Streams: the ffmpeg (6.1 or newer; default the system's, else "
 		"imageio-ffmpeg's)")
 	p.add_argument("--gst-python", default="", help="--encoder gst: a Python with GStreamer's bindings "

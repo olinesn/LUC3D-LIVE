@@ -78,7 +78,9 @@ unit 3: ...                               ┘
 - **Streams, not pictures** (`--codec hevc` or `h264`): each camera is one low-latency video stream (`stream.py`), about
   35 times fewer bytes than JPEG, for units on a shared network. No B-frames and no lookahead: each frame's packet comes
   back from the encoder as soon as it has the frame, and the GPU side decodes it as soon as it has the packet. Each new
-  connection starts new encoders, so its first frame is a keyframe; `--keyint` (60) adds one every so many frames.
+  connection starts new encoders, so its first frame is a keyframe; `--keyint` (3600, once a minute at 60 fps) adds one
+  every so many frames. Once a second, the keyframes made the slowest 1 % of rows ~9 ms later, and TCP loses nothing,
+  so none is needed sooner.
 - **The encoder is campy's own**, as a recording on that computer encodes: ffmpeg with campy's settings
   (`campy.writer.EncoderArgs`: libx265 on the CPU, `--gpu-make vaapi` for AMD and Intel graphics and VA-API boards,
   `nvidia`, ...), or on a Jetson GStreamer (`--encoder gst`), made low-latency. On a Jetson each gray frame goes

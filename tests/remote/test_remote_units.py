@@ -264,7 +264,7 @@ def test_stream_codec_round_trip(name, encoder, gst_path):
 					if k == 1:
 						assert any(t in keyframe for t in types), (run, types)
 					else:
-						assert not any(t in keyframe for t in types), (run, k, types) # --keyint 60
+						assert not any(t in keyframe for t in types), (run, k, types) # --keyint 3600
 					got = d._Decode((wire.CODECS[name], p, shape, np.uint8, cam))
 					assert got is not None, "frame {} not out from its own packet (run {})".format(k, run)
 					from luc3d_live_remote import stream

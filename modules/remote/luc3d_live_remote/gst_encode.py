@@ -63,7 +63,7 @@ def Main(argv=None):
 	p.add_argument("--fps", type=float, default=60)
 	p.add_argument("--codec", default="hevc", choices=["hevc", "h264"])
 	p.add_argument("--quality", type=int, default=26)
-	p.add_argument("--keyint", type=int, default=60)
+	p.add_argument("--keyint", type=int, default=3600)
 	p.add_argument("--encoder", default="", help="default nvv4l2h265enc / nvv4l2h264enc")
 	p.add_argument("--chain", default="", help="campy's GStreamer chain, from its frame parser to its stream parser")
 	a = p.parse_args(argv)
