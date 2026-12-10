@@ -179,7 +179,7 @@ Each camera keeps its zoom from the grid to the single view and back.
 Other keys, in its window: z the window to the view's size (no black
 margins); space pause (the keys, buttons and the 3D view's mouse still work
 on the paused view); s save the view as a PNG (into --png, or the current
-folder); q or Esc quit.
+folder); q or Esc quit (Qt's window asks first: "Close the viewer?").
 
 Bookmarks
 ---------
@@ -247,7 +247,7 @@ CAGE_PAN_PX = 4 # while drawing, a press that moves this far (screen px) before 
 CAGE_EVERY_S = 1.0 # the cage file is looked at again this often
 KEYS = ("Keys: v one camera, g all (grid), arrows the previous or next camera, 1-{} that camera; wheel or + and - "
 	"zoom a camera (drag: move it), 0 the whole frame, shift 0 one pixel for one; p (or d) predictions, r reprojections (as LUC3D), "
-	"l lines{}; k draw the cage; c campy-live on the fast CPUs or not; z window to the view; m bookmark (Shift+1-9: event 1-9); space pause, s save, q quit")
+	"l lines{}; k draw the cage; c campy-live on the fast CPUs or not; z window to the view; m bookmark (Shift+1-9: event 1-9); space pause, s save, q quit (asks first)")
 SHIFT = 4 # cv2's subpixel bits
 RADIUS_2D, RADIUS_3D = 4, 2 # px: a detection's open circles, a 3D node's dot
 FONT = cv2.FONT_HERSHEY_SIMPLEX

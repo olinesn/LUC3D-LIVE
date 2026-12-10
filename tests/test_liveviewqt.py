@@ -204,6 +204,13 @@ def test_the_keys_are_luc3ds(qt, window):
 	press(Qt.Key_V)
 	assert len(viewer.cells) == 1 and int(viewer.last[1]["frame"]) == 11 and "Paused" in win.status.text()
 	press(Qt.Key_Space)
+	# q or Esc asks first ("Close the viewer?", campy/qtask.py): kept open unless answered yes
+	asked = []
+	win.Confirm = lambda: asked.append(1) or False
+	press(Qt.Key_Q)
+	press(Qt.Key_Escape)
+	assert asked == [1, 1] and win.isVisible()
+	win.Confirm = lambda: True
 	press(Qt.Key_Q)
 	assert not win.isVisible()
 

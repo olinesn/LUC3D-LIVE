@@ -23,7 +23,8 @@ camera alone, g every camera, the arrows the previous or next camera, \\ the
 again, shift 0 one frame pixel for one screen pixel; p (or d) and r
 (LUC3D's: the predictions and the reprojections) and l what is drawn, t the trails, o the occupancy; z the
 window to the view; space pause; s save the view as a PNG (with its text);
-q or Esc quit.
+q or Esc quit, once "Close the viewer?" is answered yes ("Keep it open" is
+the default: a key pressed by mistake never closes it; campy/qtask.py).
 
 Bookmarks (liveview.Bookmarks): m, the panel's Bookmark button, or Enter in
 its note, marks the moment, with the note typed; Shift+1-9, or the panel's
@@ -39,6 +40,7 @@ import os, signal, sys, time, traceback
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from campy import qtask # campy's question before q or Esc closes a window
 from luc3d_live import liveview
 from luc3d_live.liveview import Say
 
@@ -210,6 +212,7 @@ class Window(QtWidgets.QWidget):
 		viewer.measure = Measure # and placed as wide as they draw it
 		viewer.render = lambda image: Rendered(image, viewer.words.Items())
 		self.setWindowTitle(liveview.TITLE)
+		self.Confirm = lambda: qtask.CloseAsked(self, "the viewer", "Closing it never stops a recording.") # q, Esc
 		self.paused = False
 		self.raised = None # whether there was a feed when it was last put in front
 		self.saidAt = 0.0 # when the panel's text was last said
@@ -493,7 +496,9 @@ class Window(QtWidgets.QWidget):
 			if self.picture.image is not None:
 				self.viewer.Save(self.picture.image)
 		elif not self.viewer.Key(key):
-			self.close()
+			# q or Esc: once asked, as a key is easily pressed by mistake
+			if self.Confirm():
+				self.close()
 			return
 		self.Changed()
 
