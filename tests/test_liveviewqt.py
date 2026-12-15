@@ -101,6 +101,21 @@ def colours(image):
 	return [int(like(image, liveview.Color(a)).sum()) for a in range(3)]
 
 
+def test_the_predictions_box_starts_unticked(qt, window):
+	# The predictions (the 2D) start hidden, the reprojections and lines shown; --predictions ticks the box
+	win = window.win
+	window.Result(9)
+	assert not win.checks["p"].isChecked() and win.checks["r"].isChecked() and win.checks["l"].isChecked()
+	args = view_args(name(), "--gui", "qt", "--predictions")
+	viewer = liveview.Viewer(args)
+	shown = qt.liveviewqt.Window(viewer, args)
+	try:
+		assert viewer.show2d and shown.checks["p"].isChecked() and shown.checks["r"].isChecked()
+	finally:
+		shown.close()
+		viewer.Close()
+
+
 def test_each_result_is_shown_at_the_windows_own_size(qt, window):
 	win, viewer = window.win, window.viewer
 	window.Result(9)
@@ -186,13 +201,14 @@ def test_the_keys_are_luc3ds(qt, window):
 	press(Qt.Key_Backslash)
 	press(Qt.Key_G)
 	assert viewer.Shown() == [0, 1, 2] and win.grid.isChecked()
-	# The panel's buttons do what the keys do
+	# The panel's buttons do what the keys do; the predictions' starts unticked
+	assert not viewer.show2d and not win.checks["p"].isChecked()
 	win.checks["p"].click()
-	assert not viewer.show2d and not win.checks["p"].isChecked()
-	press(Qt.Key_D) # d too
 	assert viewer.show2d and win.checks["p"].isChecked()
-	press(Qt.Key_P) # LUC3D's p
+	press(Qt.Key_D) # d too
 	assert not viewer.show2d and not win.checks["p"].isChecked()
+	press(Qt.Key_P) # LUC3D's p
+	assert viewer.show2d and win.checks["p"].isChecked()
 	win.single.click()
 	assert viewer.Shown() == [2] # the camera last shown alone
 	win.grid.click()

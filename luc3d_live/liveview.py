@@ -34,14 +34,16 @@ What it draws on each camera's frame
   and thick lines, one colour per identity. Its label: the identity, and how
   many cameras it was triangulated from when not all, above the animal, or a line up or down where another's label (or the
   tile's name line, or its frames a second) is there: none covers another.
-- 2D: what the model found in this camera: open circles and thin lines, in
-  the colour of the identity campy-live matched them to, white when it
-  matched them to none.
+- 2D: what the model found in this camera: crosses and thin lines, in a
+  paler shade of the colour of the identity campy-live matched them to,
+  white when it matched them to none, so that they are not taken for the
+  3D's dots. While they are shown, a key at the right of the tile's foot
+  says which is which.
 - A line from each matched detection's centre to its identity's projected
   centre.
 - At the foot of the image, the identities whose 3D lands nowhere on it.
-When campy-live matched an animal right, its open circles sit on its dots. A
-long line, or a mouse whose open circles are one colour and whose dots
+When campy-live matched an animal right, its crosses sit on its dots. A
+long line, or a mouse whose crosses are one colour and whose dots
 another, is a wrong match.
 
 The 3D view
@@ -156,9 +158,12 @@ told):
   the strip, the rest the dashes (2 of the 3 mice above 20 px most of the
   time); reading the rings' slots 0.4 ms, 20 times a second.
 
-Buttons in the panel turn the predictions (the 2D), the reprojections (the
-3D) and the lines on or off, as do the keys p (or d), r (LUC3D's) and l, the 3D view, as
-does \\ (--no-3d: off at first), and its trails and occupancy, as do t and o.
+Buttons in the panel turn the predictions (the 2D; off at first when there
+is 3D to show, on without a calibration; --predictions: on), the
+reprojections (the 3D) and the lines on or off, as do
+the keys p (or d), r (LUC3D's) and l, the 3D view, as does \\ (--no-3d: off at
+first), and its trails and occupancy, as do t and o. The lines join each
+prediction to its reprojection, so they show only with both on.
 
 Every camera (the grid) or one alone (single view), with LUC3D's keys: v one
 camera alone, the one last picked (clicked, or the last shown alone; an
@@ -274,7 +279,8 @@ KEYS = ("Keys: v one camera, g all (grid), arrows the previous or next camera, 1
 	"zoom a camera (drag: move it), 0 the whole frame, shift 0 one pixel for one; p (or d) predictions, r reprojections (as LUC3D), "
 	"l lines{}; u audio; k draw the cage; c campy-live on the fast CPUs or not; z window to the view; m bookmark (Shift+1-9: event 1-9); space pause, s save, q quit (asks first)")
 SHIFT = 4 # cv2's subpixel bits
-RADIUS_2D, RADIUS_3D = 4, 2 # px: a detection's open circles, a 3D node's dot
+RADIUS_2D, RADIUS_3D = 4, 2 # px: half a detection's cross, a 3D node's dot
+PALE = 0.55 # the predictions' colours: their identity's, this far toward white (Pale)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 LINE = 20 # px between the panel's lines
 PAD = 8
@@ -303,6 +309,11 @@ def Color(identity):
 def Dimmed(color):
 	# An identity's colour, for 3D not to trust: toward a dark gray
 	return tuple(int(0.4 * v + 45) for v in color)
+
+
+def Pale(color):
+	# An identity's colour for its predictions (the 2D): toward white, so that they are not taken for its 3D
+	return tuple(int(v + PALE * (255 - v)) for v in color)
 
 
 def Bad(row, bad_px):
@@ -406,10 +417,10 @@ def Centre(px):
 	return px[ok].mean(0) if ok.any() else None
 
 
-def DrawSkeleton(img, px, scale, edges, color, radius, thickness, filled, dashed=False, origin=(0, 0)):
+def DrawSkeleton(img, px, scale, edges, color, radius, thickness, filled, dashed=False, origin=(0, 0), cross=False):
 	"""
 	An animal's nodes (N, 2, pixels of the frame) and edges (dashed: not to trust), on img (a tile of the frame
-	at scale, from origin).
+	at scale, from origin). Each node a dot (filled), a circle, or a cross radius px each way from it (cross).
 	"""
 	ok, pts = Points(px, scale, origin)
 	lines = [(a, b) for a, b in (edges or ()) if a < len(ok) and b < len(ok) and ok[a] and ok[b]]
@@ -421,10 +432,40 @@ def DrawSkeleton(img, px, scale, edges, color, radius, thickness, filled, dashed
 		for a, b in (() if dashed else lines):
 			cv2.line(img, pts[a], pts[b], col, thickness + extra, cv2.LINE_AA, SHIFT)
 		for i in nodes:
-			if filled:
+			if cross:
+				x, y = pts[i]
+				d = radius << SHIFT
+				cv2.line(img, (x - d, y - d), (x + d, y + d), col, thickness + extra, cv2.LINE_AA, SHIFT)
+				cv2.line(img, (x - d, y + d), (x + d, y - d), col, thickness + extra, cv2.LINE_AA, SHIFT)
+			elif filled:
 				cv2.circle(img, pts[i], (radius + extra // 2) << SHIFT, col, -1, cv2.LINE_AA, SHIFT)
 			else:
 				cv2.circle(img, pts[i], radius << SHIFT, col, thickness + extra, cv2.LINE_AA, SHIFT)
+
+
+def Legend(img, with3d, words=None):
+	"""
+	The key to a tile's drawing, at the right of its foot, while the predictions
+	are shown: a cross for the 2D (p), and with the 3D a dot for the
+	reprojections (r). Returns its box: x0, y0, x1, y1.
+	"""
+	parts = [("cross", "2D (p)")] + ([("dot", "3D reprojected (r)")] if with3d else [])
+	size, mark, gap = 0.45, 14, 12 # the text's size; px before each text (its mark), between the parts
+	widths = [TextSize(text, size, words)[0][0] for _, text in parts]
+	x1, y = img.shape[1] - PAD, img.shape[0] - PAD
+	x = x1 - sum(widths) - mark * len(parts) - gap * (len(parts) - 1)
+	box = (x - 5, y - 15, x1 + 4, y + 5)
+	cv2.rectangle(img, box[:2], box[2:], BOX, -1)
+	for (kind, text), width in zip(parts, widths):
+		cx, cy = x + 5, y - 5
+		if kind == "cross":
+			cv2.line(img, (cx - 4, cy - 4), (cx + 4, cy + 4), Pale(TEXT), 1, cv2.LINE_AA)
+			cv2.line(img, (cx - 4, cy + 4), (cx + 4, cy - 4), Pale(TEXT), 1, cv2.LINE_AA)
+		else:
+			cv2.circle(img, (cx, cy), 3, TEXT, -1, cv2.LINE_AA)
+		Text(img, text, (x + mark, y), TEXT, size, box=False, words=words)
+		x += mark + width + gap
+	return box
 
 
 def Text(img, text, at, color=TEXT, size=0.5, box=True, words=None):
@@ -589,10 +630,10 @@ def DrawCamera(img, scale, row, c, camera=None, edges=None, show2d=True, show3d=
 		for a, X in enumerate(np.asarray(row["points3d"], float)):
 			if np.isfinite(X).all(-1).any():
 				projected[a] = Project(camera, X)
-	if show2d: # under the 3D
+	if show2d: # under the 3D: crosses and thin lines, paler than the 3D's colours
 		for i in found:
-			DrawSkeleton(img, kp[i], scale, edges, Color(owner[i]) if i in owner else UNMATCHED, radius=RADIUS_2D,
-				thickness=1, filled=False, origin=origin)
+			DrawSkeleton(img, kp[i], scale, edges, Pale(Color(owner[i])) if i in owner else UNMATCHED,
+				radius=RADIUS_2D, thickness=1, filled=False, origin=origin, cross=True)
 	offsets = {}
 	for a, px in projected.items():
 		i = int(members[a])
@@ -636,6 +677,8 @@ def DrawCamera(img, scale, row, c, camera=None, edges=None, show2d=True, show3d=
 			# The window's fonts are not OpenCV's: there, each after the one before
 			Text(img, text, (x if k == 0 or words is None else None, img.shape[0] - PAD), Color(a), 0.45, words=words)
 			x += cv2.getTextSize(text, FONT, 0.45, 1)[0][0] + 10
+	if show2d: # which marks are the 2D, and which the 3D
+		Legend(img, show3d and camera is not None, words)
 	return offsets
 
 
@@ -1674,7 +1717,8 @@ class Viewer:
 		self.cells = [] # where each camera's tile is: (camera, y, x, height, width)
 		self.origin = (0, 0) # where the view is in its window's image (centred), y, x
 		self.count = 0 # results shown
-		self.show2d = self.show3d = self.lines = True
+		self.predictions = True if args.predictions else None # show2d as chosen (--predictions, p, d); None: not yet
+		self.show3d = self.lines = True
 		self.zooms = {} # each camera's Zoom, by feed index
 		self.frameShapes = {} # each camera's frames' (height, width), as last drawn
 		self.panned = False # a camera's zoom changed since it was drawn
@@ -1857,6 +1901,18 @@ class Viewer:
 		return "{}: camera lost, its live feed ended{} while the other cameras record on (unplugged, or its camera " \
 			"stopped: campy-acquire records on without it, and does not open it again).".format(name,
 			" at its frame {:,}".format(n) if n > 0 else "")
+
+	@property
+	def show2d(self):
+		# Each camera's 2D (the predictions) drawn: as --predictions, p or d chose; else hidden under the 3D, and
+		# shown when campy-live's results have no 3D (no calibration, or one the view could not read)
+		if self.predictions is not None:
+			return self.predictions
+		return bool(self.description) and not self.calibration
+
+	@show2d.setter
+	def show2d(self, on):
+		self.predictions = bool(on)
 
 	def Describe(self, d):
 		# What campy-live said about its results: its cameras' rings, the skeleton, the calibration
@@ -3072,7 +3128,7 @@ class Viewer:
 			lines.append(("c: " + self.cpusSaid, WARN if "Could not" in self.cpusSaid or "No CPUs" in self.cpusSaid
 				else DIM))
 		if row is not None:
-			lines.append(("Reprojections (dots): the 3D, projected. Predictions (open circles): this camera's 2D "
+			lines.append(("Reprojections (dots): the 3D, projected. Predictions (pale crosses): this camera's 2D "
 				"(white: matched to no animal). Line: from the 2D to the 3D. Label: #identity, and px between them.", DIM))
 		if self.tracking is not None:
 			lines.append(("Strip: each identity's last {:.0f} s. Height: the cameras it was triangulated from; green: "
@@ -3540,6 +3596,9 @@ def ParseArgs(argv=None):
 	p.add_argument("--size", type=Size, default=(1800, 960), help="The view's largest width x height, px.")
 	p.add_argument("--scale", type=float, default=0, help="Each frame's scale in the view (0: to fit --size).")
 	p.add_argument("--no-3d", action="store_true", help="Start without the 3D view (\\ shows it).")
+	p.add_argument("--predictions", action="store_true", help="Start with each camera's predictions drawn (p or d): "
+		"its 2D points, pale crosses under the reprojections. Without it they start hidden when there is 3D to show, "
+		"and shown without a calibration (2D only).")
 	p.add_argument("--gui", default="auto", choices=["auto", "qt", "opencv"], help="The window: Qt's (PyQt5), or "
 		"OpenCV's; auto: Qt's when PyQt5 is there.")
 	p.add_argument("--trail-seconds", type=float, default=60, help="The 3D view's trails: each identity's path over "
