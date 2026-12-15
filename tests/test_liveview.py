@@ -586,7 +586,7 @@ def test_buttons_turn_the_predictions_and_reprojections_on_and_off():
 	viewer.lastSeen = 30.0
 	image = viewer.Compose(frames, row)
 	keys = [b[4] for b in viewer.buttons]
-	assert keys == [ord("p"), ord("r"), ord("l")]
+	assert keys == [ord("p"), ord("r"), ord("l"), ord("u")] # u: the audio section, off at first
 	def Centre(key):
 		x0, y0, x1, y1, _ = next(b for b in viewer.buttons if b[4] == key)
 		return (x0 + x1) // 2, (y0 + y1) // 2
@@ -780,7 +780,7 @@ def test_the_3d_tile_shows_the_row_the_cameras_show():
 	assert (tile[50:] == drawn(other)).all() and (tile[50:] != drawn(row)).any()
 	# \\ (or its button) hides it: the cameras alone, and no 3D drawn
 	keys = [b[4] for b in viewer.buttons]
-	assert keys == [ord("p"), ord("r"), ord("l"), ord("\\"), ord("t"), ord("o"), ord("k")]
+	assert keys == [ord("p"), ord("r"), ord("l"), ord("\\"), ord("t"), ord("o"), ord("k"), ord("u")]
 	x0, y0, x1, y1, _ = viewer.buttons[3]
 	viewer.Key(viewer.Mouse(liveview.cv2.EVENT_LBUTTONDOWN, (x0 + x1) // 2, (y0 + y1) // 2, 0))
 	assert not viewer.showScene
@@ -792,7 +792,7 @@ def test_the_3d_tile_shows_the_row_the_cameras_show():
 	plain.description = {"cameras": ["Camera0", "Camera1", "Camera2"], "edges": EDGES}
 	plain.lastSeen = 30.0
 	plain.Compose(frames, np.zeros((), live.RowType(3, 3, truth.shape[1])))
-	assert plain.sceneCell is None and len(plain.buttons) == 3
+	assert plain.sceneCell is None and len(plain.buttons) == 4 # p, r, l and u (the audio)
 
 
 def test_dragging_in_the_3d_tile_turns_it():

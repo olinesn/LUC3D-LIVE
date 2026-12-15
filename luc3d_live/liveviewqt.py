@@ -21,7 +21,9 @@ The keys are the OpenCV window's (liveview.Viewer.Key), as LUC3D's: v one
 camera alone, g every camera, the arrows the previous or next camera, \\ the
 3D view on or off; the wheel, + and - zoom a camera, 0 the whole frame
 again, shift 0 one frame pixel for one screen pixel; p (or d) and r
-(LUC3D's: the predictions and the reprojections) and l what is drawn, t the trails, o the occupancy; z the
+(LUC3D's: the predictions and the reprojections) and l what is drawn, t the trails, o the occupancy; u
+the audio section (campy/liveaudio.py: each microphone's level and
+spectrogram, in a strip under the view, as wide as it; off at first); z the
 window to the view; space pause; s save the view as a PNG (with its text);
 q or Esc quit, once "Close the viewer?" is answered yes ("Keep it open" is
 the default: a key pressed by mistake never closes it; campy/qtask.py).
@@ -47,6 +49,7 @@ from luc3d_live.liveview import Say
 Qt = QtCore.Qt
 PANEL_WIDTH = 330 # px, the panel beside the view
 PANEL_EVERY_S = 0.2 # the panel's text, said again this often
+AUDIO_EVERY_MS = 50 # the audio section's picture (drawn by its own thread) shown again this often
 KEYS = {Qt.Key_Left: "left", Qt.Key_Right: "right", Qt.Key_Up: "up", Qt.Key_Down: "down", Qt.Key_Escape: 27}
 BUTTONS = {Qt.LeftButton: "left", Qt.RightButton: "right", Qt.MiddleButton: "middle"}
 
@@ -220,6 +223,13 @@ class Window(QtWidgets.QWidget):
 		self.failed = None # what went wrong in Tick, which Qt would not say
 		self.start = time.monotonic()
 		self.picture = Picture(self)
+		# The audio section (u): its picture, drawn by its own thread, under the view and as wide as it
+		self.audioView = QtWidgets.QLabel()
+		self.audioView.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+		self.audioView.setStyleSheet("QLabel { background: #121212; }")
+		self.audioView.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+		self.audioView.hide()
+		self.audioShown = None # the picture shown
 		panel = QtWidgets.QWidget()
 		panel.setFixedWidth(PANEL_WIDTH)
 		panel.setStyleSheet("QWidget { background: #181818; color: #e6e6e6; font-size: 12px; } "
@@ -234,13 +244,13 @@ class Window(QtWidgets.QWidget):
 		checks.setHorizontalSpacing(8)
 		checks.setVerticalSpacing(4)
 		for k, (label, key) in enumerate((("Predictions (p)", "p"), ("Reprojections (r)", "r"), ("Lines (l)", "l"),
-				("3D view (\\)", "\\"), ("Trails (t)", "t"), ("Occupancy (o)", "o"),
+				("3D view (\\)", "\\"), ("Trails (t)", "t"), ("Occupancy (o)", "o"), ("Audio (u)", "u"),
 				("Fast CPUs (c): campy-live on the performance cores", "c"))):
 			box = QtWidgets.QCheckBox(label)
 			box.setFocusPolicy(Qt.NoFocus) # space and the arrows stay the view's
 			box.clicked.connect(lambda checked, key=key: self.Key(ord(key)))
 			if key == "c":
-				checks.addWidget(box, k // 2, 0, 1, 2)
+				checks.addWidget(box, (k + 1) // 2, 0, 1, 2) # a row of its own
 			else:
 				checks.addWidget(box, k // 2, k % 2)
 			self.checks[key] = box
@@ -328,7 +338,12 @@ class Window(QtWidgets.QWidget):
 		row = QtWidgets.QHBoxLayout(self)
 		row.setContentsMargins(0, 0, 0, 0)
 		row.setSpacing(0)
-		row.addWidget(self.picture, 1)
+		view = QtWidgets.QVBoxLayout()
+		view.setContentsMargins(0, 0, 0, 0)
+		view.setSpacing(0)
+		view.addWidget(self.picture, 1)
+		view.addWidget(self.audioView)
+		row.addLayout(view, 1)
 		# The panel scrolls when the window is shorter than it (its warnings, strip, bookmarks and text): the
 		# window can still be the view's height (z)
 		scroll = QtWidgets.QScrollArea()
@@ -345,6 +360,9 @@ class Window(QtWidgets.QWidget):
 		self.timer.setTimerType(Qt.PreciseTimer) # Windows' coarse timers tick every 15.6 ms
 		self.timer.timeout.connect(self.Tick)
 		self.timer.start(max(1, int(round(args.poll_ms))))
+		self.audioTimer = QtCore.QTimer(self)
+		self.audioTimer.timeout.connect(self.ShowAudio)
+		self.audioTimer.start(AUDIO_EVERY_MS)
 
 	# -- each tick
 
@@ -386,6 +404,27 @@ class Window(QtWidgets.QWidget):
 			viewer.Draw3D(self.picture.image, viewer.last[1], viewer.last[0][0], viewer.lastCameras[0])
 			self.picture.words = viewer.words.Items() if viewer.words is not None else []
 			self.picture.update()
+
+	def ShowAudio(self):
+		# The audio section's newest picture, when it is shown: only shown here (its thread reads and draws it)
+		viewer = self.viewer
+		audio = viewer.audio
+		if not viewer.showAudio or audio is None:
+			return
+		start = time.perf_counter()
+		h = audio.Height()
+		if self.audioView.height() != h:
+			self.audioView.setFixedHeight(h)
+		audio.Want(self.audioView.width(), h)
+		picture = audio.Picture()
+		if picture is None or picture is self.audioShown:
+			return
+		self.audioShown = picture
+		self.audioImage = np.ascontiguousarray(picture)
+		ph, pw = self.audioImage.shape[:2]
+		self.audioView.setPixmap(QtGui.QPixmap.fromImage(QtGui.QImage(self.audioImage.data, pw, ph,
+			self.audioImage.strides[0], QtGui.QImage.Format_BGR888)))
+		viewer.audioShowMs.append((time.perf_counter() - start) * 1e3)
 
 	def Redraw(self):
 		# The view again (the same frames and row): after a change, while paused or waiting
@@ -430,8 +469,11 @@ class Window(QtWidgets.QWidget):
 		# The panel's buttons as the viewer is
 		viewer = self.viewer
 		for key, on in (("p", viewer.show2d), ("r", viewer.show3d), ("l", viewer.lines), ("\\", viewer.showScene),
-				("t", viewer.trails), ("o", viewer.occupancy)):
+				("t", viewer.trails), ("o", viewer.occupancy), ("u", viewer.showAudio)):
 			self.checks[key].setChecked(on)
+		if self.audioView.isHidden() == viewer.showAudio:
+			self.audioView.setVisible(viewer.showAudio)
+			self.audioShown = None
 		for key in "\\to":
 			self.checks[key].setVisible(viewer.scene is not None)
 		fast = viewer.CpusOn() # campy-live on the performance cores (None: nothing to move)
@@ -581,6 +623,7 @@ class Window(QtWidgets.QWidget):
 
 	def closeEvent(self, event):
 		self.timer.stop()
+		self.audioTimer.stop()
 		QtWidgets.QApplication.instance().quit()
 		super().closeEvent(event)
 
