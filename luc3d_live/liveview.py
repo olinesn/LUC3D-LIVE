@@ -59,7 +59,9 @@ back (as LUC3D, r is the reprojections).
 The calibration's world is often its first camera's, and knows nothing of the
 floor: up is at first away from where the cameras look, then the plane the
 animals' middles move in (--up x,y,z sets it), and the floor is under their
-lowest well triangulated nodes. It draws in about 1 ms (the grid and cameras
+lowest well triangulated nodes. With a cage (k, or campy-cage's from the box's
+grid), its floor is the floor instead: up is its normal (unless --up), and the
+grid is on it, along its sides. It draws in about 1 ms (the grid and cameras
 are drawn again only when the view of them moves).
 
 On its floor, each identity's trail: where its middle went over the last
@@ -900,6 +902,10 @@ TRAIL_BANDS = 8 # a trail's ages, each drawn in one shade, from its identity's c
 TRAIL_GAP_S = 1.0 # an animal not well triangulated for this long: its trail breaks
 HEAT = (225, 225, 225) # the occupancy's most visited cells (BGR); the least, near BACKDROP
 HEAT_EVERY_S = 1.0 # the occupancy drawn again this often (in the background, drawn once for each)
+PLACE_MM = 10.0 # Places: the animals' middles, by the cube this wide (mm) each is in
+PLACES = 20000 # Places: cubes kept at most (mice in a 25 x 46 cm box went through 2,000-2,900 in 5-11 minutes)
+PLACE_MOST = 30 # Places.Floor: a cube counts as at most this many middles (1 s of one mouse at 30 a second)
+FLOOR_SPREAD_MM = 70.0 # Places.Floor: levelled once the middle half of the places spans this much (mm) its narrower way
 
 
 class Trail:
@@ -919,6 +925,107 @@ class Trail:
 	def Since(self, t):
 		i = int(np.searchsorted(self.T[:self.n], t))
 		return self.T[i:self.n], self.X[i:self.n]
+
+
+def Quantile(x, w, q):
+	# The q-th quantile (0 to 1) of the values x, each counting as its weight w
+	order = np.argsort(x)
+	c = np.cumsum(w[order])
+	return float(np.interp(q * c[-1], c, x[order]))
+
+
+class Places:
+	"""
+	Where the animals' middles have been, since it began: in cubes cube
+	wide (mm), each with its middles' sum, how many, and when one was last
+	there (the how-manieth middle added; most cubes at most: once that many,
+	middles in another cube are not kept). Floor gives the plane they walk
+	on, from them.
+	"""
+
+	def __init__(self, cube=PLACE_MM, most=PLACES):
+		self.cube = float(cube)
+		self.index = {} # a cube (i, j, k): its row in sum, count and last
+		self.sum = np.zeros((most, 3))
+		self.count = np.zeros(most)
+		self.last = np.zeros(most)
+		self.added = 0
+
+	def __len__(self):
+		return len(self.index)
+
+	def Add(self, X):
+		self.added += 1
+		key = tuple(np.floor(np.asarray(X, float) / self.cube).astype(np.int64).tolist())
+		i = self.index.get(key)
+		if i is None:
+			if len(self.index) == len(self.count):
+				return
+			i = self.index[key] = len(self.index)
+		self.sum[i] += X
+		self.count[i] += 1
+		self.last[i] = self.added
+
+	def Floor(self, reach, up):
+		"""
+		The plane the animals walk on, from where they went (not how long
+		they stayed: each cube counts as at most PLACE_MOST middles, so a
+		pile asleep in a corner, or a mouse there for minutes, doesn't outweigh
+		the floor they crossed). Its normal (on up's side), or None while they
+		haven't gone about a wide enough patch of a plane: a pile, a line along
+		a wall. Cubes farther than reach from the rest (false 3D, outside the
+		cage) are left out; then the plane is fitted to the cubes, again
+		without those far off it (rearing, climbing: more than 3 times as far
+		as most, and a cube), 4 times. It starts from every cube, and from the
+		third last visited: the one with more cubes within 1.5 cubes of it is
+		the floor, so cubes from early on that weren't the floor (a mouse
+		carried in, held above it) stop tilting it once the mice have gone
+		about without them. The middle half of its cubes (each counting as
+		in the fit) must span at least FLOOR_SPREAD_MM its narrower way along
+		it (a patch about twice that wide, covered evenly), and its cubes
+		spread less than half as much off it as that way (SDs). Not their SD
+		along it: a mouse carried in leaves a thin line of cubes, each passed
+		quickly, far from the rest, which gives that alone, and the plane
+		through it and a mouse sitting on the floor stands on end (77
+		degrees off, on the Dell Pro Tower Plus).
+		"""
+		n = len(self.index)
+		if n < 100:
+			return None
+		P = self.sum[:n] / self.count[:n, None]
+		w = np.minimum(self.count[:n], PLACE_MOST)
+		last = self.last[:n]
+		near = np.linalg.norm(P - np.median(P, 0), axis=1) < reach
+		P, w, last = P[near], w[near], last[near]
+		def Fit(keep):
+			# The plane of the cubes kept: their middle, its spreads (variances, smallest first) and directions,
+			# and each cube's distance off it from where most of them are
+			m = np.average(P[keep], axis=0, weights=w[keep])
+			D = P[keep] - m
+			e, v = np.linalg.eigh((D * w[keep, None]).T @ D / w[keep].sum())
+			d = (P - m) @ v[:, 0]
+			return e, v, np.abs(d - np.median(d[keep]))
+		fits = []
+		starts = [np.ones(len(P), bool)]
+		if len(P) >= 300:
+			starts.append(last >= np.sort(last)[-(len(P) // 3)])
+		for keep in starts:
+			for _ in range(4):
+				if keep.sum() < 100:
+					break
+				e, v, off = Fit(keep)
+				keep = off < max(3 * 1.4826 * np.median(off[keep]), self.cube)
+			if keep.sum() >= 100:
+				e, v, off = Fit(keep)
+				fits.append((w[off < 1.5 * self.cube].sum(), e, v, keep))
+		if not fits:
+			return None
+		_, e, v, keep = max(fits, key=lambda fit: fit[0])
+		along = P[keep] @ v[:, 1:] # along the plane, its narrower way and its wider
+		middle = min(Quantile(a, w[keep], 0.75) - Quantile(a, w[keep], 0.25) for a in along.T)
+		if not (e[0] < 0.25 * e[1] and middle >= FLOOR_SPREAD_MM):
+			return None
+		return v[:, 0] * (1 if v[:, 0] @ up >= 0 else -1)
 
 
 class Occupancy:
@@ -1210,9 +1317,14 @@ class Scene:
 	Up is at first away from where the cameras look (Up), or --up, and the
 	cage's middle is what they look at (Aim). Learn (each row taken) then
 	levels the floor with where the animals go: up is the normal of the
-	plane their middles move in (unless --up), the floor is under their
-	lowest nodes, and the cage is where their middles went; only well
-	triangulated ones count (2 cameras or more, reprojected within GOOD_PX).
+	plane their middles move in (unless --up), from where they have been
+	since it began (Places: once they have gone about a patch wide enough,
+	not a pile or a line), the floor is under their lowest nodes, and the
+	cage is where their middles went lately; only well triangulated ones
+	count (2 cameras or more, reprojected within GOOD_PX).
+	A cage (SetCage: drawn with k, or campy-cage's from the box's grid) comes
+	ahead of the animals: up is its floor's normal (unless --up), the floor
+	and the cage's middle are its floor's, and the grid runs along its sides.
 
 	Learn also keeps each identity's trail (its middle over the last
 	trail_seconds) and the occupancy (Occupancy: where the middles have been
@@ -1244,8 +1356,11 @@ class Scene:
 		self.extent = 0.45 * self.reach # how far the cage goes from its middle, along the floor
 		self.nodes = deque(maxlen=3000) # well triangulated nodes
 		self.middles = deque(maxlen=1000) # well triangulated animals' middles
+		self.places = Places() # where they have been, since it began: what levels the floor
 		self.taken = 0
 		self.cache = (None, None, None)
+		self.cageFloor = None # the pose3d.Cage the floor stands on (SetCage), ahead of the animals
+		self.along = None # with it, its floor's first side: the grid runs along its sides
 		self.Level(self.camerasUp)
 		self.Reset()
 		self.trailSeconds = float(trail_seconds)
@@ -1264,16 +1379,64 @@ class Scene:
 
 	def Basis(self, up):
 		# The floor's directions under up: e1 toward the cameras' side, e2 = up x e1 (e1, e2, up:
-		# right-handed, as the calibration's world)
+		# right-handed, as the calibration's world). With a cage, along its sides: e1 the one nearest the
+		# cameras' side
 		side = self.side - (self.side @ up) * up
 		if np.linalg.norm(side) < 1e-6 * self.reach:
 			side = np.cross(up, [1.0, 0, 0]) if abs(up[0]) < 0.9 else np.cross(up, [0, 1.0, 0])
+		if self.along is not None:
+			a = self.along - (self.along @ up) * up
+			if np.linalg.norm(a) > 1e-6:
+				a = Unit(a)
+				b = np.cross(up, a)
+				side = max((a, b, -a, -b), key=lambda d: float(d @ side))
 		e1 = Unit(side)
 		return e1, np.cross(up, e1)
 
 	def Level(self, up):
 		self.up = Unit(up)
 		self.e1, self.e2 = self.Basis(self.up)
+
+	def Place(self, up, floor, home, extent):
+		# The floor levelled again: up, its height above the target along up, the cage's middle and how far it
+		# goes; the view on it again (or moved with the floor, once the mouse has moved it), the occupancy's cells
+		# moved to the new floor
+		before = self.Ground()
+		self.floor, self.home, self.extent = floor, home, extent
+		self.Level(up)
+		if not self.touched:
+			self.Reset()
+		else:
+			self.centre = self.centre + self.Ground() - before # the view moves with the floor
+		self.occupancy.Rebase(self.FloorBasis())
+		self.heatStamp += 1
+		self.cache = (None, None, None) # the grid drawn again: it may have turned about up alone
+
+	def SetCage(self, cage):
+		"""
+		The cage (a pose3d.Cage, or None): drawn, and its floor the floor,
+		ahead of the animals (the owner's ask, 10 December 2026: the grid
+		was level with the animals, the cage tilted across it). Up is its
+		floor's normal, towards its top, unless --up said it; the floor is
+		its floor (with --up, at its corners' middle); the grid's middle is
+		its floor's middle, the grid runs along its sides, and the view
+		shows it. Learn then levels nothing (it keeps the trails and the
+		occupancy); without a cage, it levels with the animals again.
+		"""
+		self.cage = cage.Edges() if cage is not None else None
+		self.cageFloor = cage
+		if cage is None:
+			if self.along is not None:
+				self.along = None
+				self.Place(self.up, self.floor, self.home, self.extent) # the grid as the cameras' side has it
+			return
+		up = self.camerasUp if self.fixedUp else Unit(cage.up)
+		self.along = cage.corners[1] - cage.corners[0]
+		e = np.stack(self.Basis(up))
+		home = cage.origin
+		floor = float((home - self.target) @ up)
+		extent = float(np.abs((cage.corners - home) @ e.T).max())
+		self.Place(up, floor, home, extent)
 
 	def Reset(self):
 		# From the cameras' side, 50 degrees up, everything in view: the cage (extent around its middle, 0.15
@@ -1378,6 +1541,7 @@ class Scene:
 			if good[a].sum() >= max(3, good.shape[1] // 2):
 				middle = X[a][good[a]].mean(0)
 				self.middles.append(middle)
+				self.places.Add(middle)
 				if self.trailSeconds > 0:
 					if a not in self.trails: # 30 a second, and room to spare
 						self.trails[a] = Trail(int(self.trailSeconds * 45) + 64)
@@ -1386,19 +1550,15 @@ class Scene:
 		if self.heatAt is None or t - self.heatAt >= HEAT_EVERY_S:
 			self.heatStamp, self.heatAt = self.heatStamp + 1, t
 		self.taken += 1
-		if self.taken % 15 != 1 or len(self.nodes) < 100:
+		if self.cageFloor is not None or self.taken % 15 != 1 or len(self.nodes) < 100: # a cage: its floor is the floor
 			return
 		def Near(P): # without what is far from the rest (detections outside the cage)
 			P = np.array(P)
 			return P[np.linalg.norm(P - np.median(P, 0), axis=1) < self.reach]
 		up = self.up
-		middles = Near(self.middles) if len(self.middles) >= 150 and not self.fixedUp else np.zeros((0, 3))
-		if len(middles) >= 100:
-			w, v = np.linalg.eigh(np.cov(middles.T))
-			if w[0] < 0.25 * w[1] and np.sqrt(w[1]) > 0.1 * self.reach: # they went about, on a plane: the floor
-				normal = v[:, 0] * np.sign(v[:, 0] @ self.camerasUp)
-				if normal @ self.up < np.cos(np.radians(2)):
-					up = normal
+		normal = None if self.fixedUp else self.places.Floor(self.reach, self.camerasUp)
+		if normal is not None and normal @ self.up < np.cos(np.radians(2)): # they went about, on a plane: the floor
+			up = normal
 		step = self.spacing / 10
 		floor = float(np.round(np.percentile((Near(self.nodes) - self.target) @ up, 2) / step) * step)
 		home, extent = self.home, self.extent
@@ -1412,16 +1572,7 @@ class Scene:
 			extent = float(np.round(max(0.15 * self.reach, (hi - lo).max() / 2 + 0.1 * self.reach) / step) * step)
 		if floor == self.floor and up is self.up and home is self.home and extent == self.extent:
 			return
-		before = self.Ground()
-		self.floor, self.home, self.extent = floor, home, extent
-		if up is not self.up:
-			self.Level(up)
-		if not self.touched:
-			self.Reset()
-		else:
-			self.centre = self.centre + self.Ground() - before # the view moves with the floor
-		self.occupancy.Rebase(self.FloorBasis())
-		self.heatStamp += 1
+		self.Place(up, floor, home, extent)
 
 	def Lines(self, img, view, segments, color, thickness=1):
 		# World segments (N, 2, 3) on img: cut where they go behind the virtual camera, then at its edges
@@ -1971,11 +2122,8 @@ class Viewer:
 		from campy import pose3d
 		self.cage, self.cageRefused = None, None
 		if seen is not None:
-			try:
-				self.cage = pose3d.Cage.Load(self.cagePath)
-				self.cageRefused = self.cage.Check(self.calibration)
-			except (OSError, ValueError, KeyError, TypeError) as e:
-				self.cage, self.cageRefused = None, str(e)
+			# As campy-live takes it: moved with its cameras when they are its own moved rigidly, checked by its clicks
+			self.cage, self.cageRefused, _ = pose3d.Cage.LoadFor(self.cagePath, self.calibration)
 			if self.cageRefused:
 				Say("The cage {} is not used: {}.".format(self.cagePath, self.cageRefused))
 				self.cage = None
@@ -1986,7 +2134,7 @@ class Viewer:
 		if grid != self.cageGrid:
 			self.cageGrid, self.names, self.namesFor = grid, None, None # checked again with this grid
 		if self.scene is not None:
-			self.scene.cage = self.cage.Edges() if self.cage is not None else None
+			self.scene.SetCage(self.cage) # drawn in 3D, and its floor the 3D view's
 			self.moved = True
 		self.panned = True # drawn again, paused too
 
@@ -3612,7 +3760,8 @@ def ParseArgs(argv=None):
 	p.add_argument("--heat-minutes", type=float, default=0, help="The occupancy: where the animals went over the last "
 		"this many minutes (0: since campy-live's results began).")
 	p.add_argument("--up", type=Direction, default=None, help="The world's up in the calibration, as x,y,z "
-		"(default: away from where the cameras look, when they look down).")
+		"(default: the cage floor's normal, with a cage; else away from where the cameras look, when they look down, "
+		"then the plane the animals move on).")
 	p.add_argument("--bad-px", type=float, default=livehealth.BAD_PX, help="An identity whose reprojection error "
 		"(campy-live's, mean over the nodes; its median over the last 0.5 s, not to flicker) is above this is drawn "
 		"dimmed and dashed, its label red (0: never).")

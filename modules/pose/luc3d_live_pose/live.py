@@ -76,6 +76,9 @@ starts no new identity. campy-live looks at the file again once a second, so
 a cage drawn mid-recording is used from then on; the summary's "cage" says
 each cage used and from which frame, and "outside_cage" how many animals it
 set aside. Without the file (or with --cage off) every 3D position is kept.
+The file is the one LUC3D reads too (docs/cage-file.md): a cage drawn on
+these cameras in a moved world (LUC3D's Set as New Calibration) is moved
+back with them; one drawn on another calibration is refused by its clicks.
 
 A camera that stops, or loses a frame
 -------------------------------------
@@ -3017,21 +3020,19 @@ class Pose3D:
 		self.cageSeen = seen
 		from campy import pose3d
 		cage = refused = None
+		moved = False
 		if seen is not None:
-			try:
-				cage = pose3d.Cage.Load(self.cagePath)
-				refused = cage.Check(self.cameras)
-			except (OSError, ValueError, KeyError, TypeError) as e:
-				refused = str(e)
-			if refused:
-				cage = None
+			# Moved with its cameras when they are its own moved rigidly (LUC3D's Set as New Calibration), then
+			# checked by its clicks: one drawn on another calibration is refused
+			cage, refused, moved = pose3d.Cage.LoadFor(self.cagePath, self.cameras)
 		before = self.tracker.cage
 		self.tracker.cage = cage
 		self.cages.append({"from_frame": frame, "path": self.cagePath, "cage": cage.ToJson() if cage else None,
-			"refused": refused})
+			"refused": refused, **({"moved": True} if moved else {})})
 		when = "" if frame is None else " from frame {}".format(frame)
 		if cage is not None:
-			Say("Cage{}: {} ({}): an animal whose 3D lands outside it is not found.".format(when, cage, self.cagePath))
+			Say("Cage{}: {} ({}{}): an animal whose 3D lands outside it is not found.".format(when, cage, self.cagePath,
+				", moved with its cameras into this calibration's world" if moved else ""))
 		elif refused:
 			Say("Cage {} not used: {}. Every 3D position is kept{}.".format(self.cagePath, refused, when))
 		elif before is not None:

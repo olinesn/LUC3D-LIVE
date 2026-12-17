@@ -6,6 +6,7 @@ campy-live says it is. Moved from campy's tests/test_cage.py, whose 3D cage test
 import json, os, time, types
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 from campy import defaults, pose3d
 import test_pose3d as scene3d
 from test_cage import BOX, clicks_of, write_calibration # campy's tests (tests/conftest.py)
@@ -119,6 +120,81 @@ def test_x_removes_the_cage(tmp_path):
 	viewer.Key(ord("x"))
 	assert viewer.drawing is None and viewer.cage is None and viewer.scene.cage is None
 	assert not os.path.exists(viewer.cagePath) and os.path.exists(viewer.cagePath + ".old")
+
+
+def tilted(degrees=12.0, turn=25.0, lift=40.0):
+	# BOX tilted degrees about x (against the floor the mice walk on, z = 0), turned turn degrees about z (its sides
+	# across the cameras' side) and lifted lift mm: (its corners, its up)
+	R = Rotation.from_euler("zx", [turn, degrees], degrees=True).as_matrix()
+	return np.asarray(BOX, float) @ R.T + [0, 0, lift], R @ [0, 0, 1]
+
+
+def test_the_3d_view_stands_on_the_cages_floor_ahead_of_the_animals():
+	# Owner, 10 December 2026: "the 3d grid doesn't automatically rotate its orientation to match the cage floor".
+	# With a cage, up is its floor's normal (towards its top), the grid is on its floor, along its sides, and the view
+	# is on it; mice going about on another plane don't move it. --up keeps up. Without the cage, the mice level it
+	from test_liveview import TILE, posed, cv2 # noqa: F401 (cv2: skips without OpenCV)
+	from luc3d_live import liveview
+	cams = scene3d.rig()
+	corners, up = tilted()
+	cage = pose3d.Cage(corners, up, 150)
+	truth = scene3d.scene(900, n=3) # on the floor z = 0, not the cage's
+	scene = liveview.Scene(cams)
+	for points in truth[:300]:
+		scene.Learn(posed(points))
+	assert np.degrees(np.arccos(scene.up @ [0, 0, 1])) < 1 # levelled with the mice
+	mice = scene.up.copy()
+	def on_the_cage(scene, up):
+		assert scene.up == pytest.approx(up)
+		assert np.cross(scene.e1, scene.e2) @ scene.up == pytest.approx(1) # right-handed
+		assert scene.Ground() == pytest.approx(cage.origin) # the grid's middle: the cage floor's
+		e = np.stack([scene.e1, scene.e2])
+		assert np.abs((cage.corners - cage.origin) @ scene.up).max() < 1e-6 or up is not cage.up # on its floor
+		sides = np.diff(np.vstack([cage.corners, cage.corners[:1]]), axis=0)
+		sides = sides - np.outer(sides @ scene.up, scene.up)
+		assert np.abs(liveview.Unit(sides[0]) @ e.T).max() == pytest.approx(1) # the grid along its sides
+		side = scene.side - (scene.side @ scene.up) * scene.up # e1: the side nearest the cameras' side
+		assert scene.e1 @ liveview.Unit(side) >= np.cos(np.radians(45)) - 1e-9
+		assert scene.occupancy.basis[0] == pytest.approx(scene.target + scene.floor * scene.up)
+		assert scene.occupancy.basis[1] == pytest.approx(scene.e1)
+		px = scene.Project(cage.corners, TILE) # the view on it
+		assert np.isfinite(px).all() and (px >= 0).all() and (px < TILE[::-1]).all()
+	scene.SetCage(cage)
+	assert scene.cage == pytest.approx(cage.Edges()) # drawn
+	on_the_cage(scene, cage.up)
+	assert np.degrees(np.arccos(scene.up @ mice)) > 11 # the cage's tilt, not the mice's floor
+	for points in truth[300:600]:
+		scene.Learn(posed(points))
+	on_the_cage(scene, cage.up) # the mice don't move it
+	assert len(scene.trails) == 3 and scene.occupancy.total.sum() > 0 # though their trails and occupancy are kept
+	# Told up: it stays; the floor and grid are still the cage's
+	told = liveview.Scene(cams, up=(0, 0.2, 1))
+	told.SetCage(cage)
+	on_the_cage(told, liveview.Unit((0, 0.2, 1)))
+	# Without the cage, the mice level it again
+	scene.SetCage(None)
+	assert scene.cage is None
+	for points in truth[600:]:
+		scene.Learn(posed(points))
+	assert np.degrees(np.arccos(scene.up @ [0, 0, 1])) < 1 and 0 <= scene.Ground()[2] <= 10
+
+
+def test_a_cage_file_levels_the_views_floor_and_x_gives_it_back_to_the_mice(tmp_path):
+	# The cage as the view reads it (drawn with k, or campy-cage's from the box's grid): its floor is the 3D view's
+	viewer, frames, row, cams = drawn_view(tmp_path)
+	corners, _ = tilted()
+	pose3d.Cage.FromClicks(clicks_of(cams, corners), cams, 150)[0].Save(viewer.cagePath)
+	viewer.cageAt = None
+	viewer.WatchCage()
+	cage = viewer.cage
+	assert cage is not None and np.degrees(np.arccos(cage.up @ [0, 0, 1])) == pytest.approx(12, abs=0.5)
+	assert viewer.scene.up == pytest.approx(cage.up) and viewer.scene.Ground() == pytest.approx(cage.origin)
+	viewer.Compose(frames, row) # drawn on it
+	viewer.Key(ord("k"))
+	viewer.Key(ord("x")) # removed: the floor is the mice's again (what it was, until they level it)
+	assert viewer.scene.cage is None and viewer.scene.cageFloor is None
+
+
 
 
 def test_the_view_finds_the_cage_where_campy_live_says(tmp_path):
