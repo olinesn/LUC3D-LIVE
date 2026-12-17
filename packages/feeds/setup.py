@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
 	name="luc3d-live-feeds",
-	version="1.0.0",
+	version="1.1.0",
 	description="LUC3D-LIVE's contract: the shared-memory rings campy, LUC3D-LIVE and its modules talk through",
 	url="https://github.com/olinesn/LUC3D-LIVE",
 	license="MIT",

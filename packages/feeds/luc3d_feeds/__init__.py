@@ -22,8 +22,8 @@ Kept to Python 3.11 syntax and the standard library plus numpy: a module may
 run in an older environment of its own (Kilosort's, SpikeGLX's).
 """
 
-__version__ = "1.0.0"
-CONTRACT_VERSION = (1, 0)
+__version__ = "1.1.0"
+CONTRACT_VERSION = (1, 1) # 1.1: livefeed.RingReader.Region (campy-rules' light conditions)
 
 
 def Compatible(other):

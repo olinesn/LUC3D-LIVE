@@ -589,10 +589,73 @@ class RingReader:
 			return None # the writer started on this slot again as it was copied
 		return Frame(out, frameNumber, hostTime, timeStamp, written)
 
+	def Region(self, x, y, w, h):
+		"""
+		A region of this ring's frames, to read a part of a frame as Read
+		reads a whole one (Region.Read). A ValueError when it isn't inside the
+		frames. Close it before the reader: it holds views into the ring.
+		"""
+		return Region(self, x, y, w, h)
+
 	def Close(self):
 		if self.ring is not None:
 			self.ring.Release()
 			self.ring = None
+
+
+class Region:
+	"""
+	The region [x, y, w, h] (whole pixels) of each frame of a camera's ring,
+	read as RingReader.Read reads a whole frame: the slot's end must be the
+	frame's number, then the region is copied, then the slot's begin must
+	still be. A slot the camera began writing again as it was copied gives
+	None, never a region half from one frame and half from the next. Copies
+	only the region (a few microseconds for a small one): campy-rules' light
+	conditions read one each set (campy/rules.py).
+	"""
+
+	def __init__(self, reader, x, y, w, h):
+		height, width = reader.shape[:2]
+		if min(x, y) < 0 or min(w, h) < 1 or x + w > width or y + h > height:
+			raise ValueError("the region [{}, {}, {}, {}] is outside the frames ({} x {} pixels)".format(
+				x, y, w, h, width, height))
+		self.reader, self.roi = reader, (x, y, w, h)
+		frames = reader.ring.frames
+		self.views = [frames[s, y:y + h, x:x + w] for s in range(reader.slots)]
+		self.out = np.empty((h, w) + tuple(reader.shape[2:]), reader.dtype)
+		self.why = None  # why the last Read gave None
+		self.held = None # the frame number its slot held then (its end, or its begin when replaced as it was read)
+
+	def Read(self, frameNumber):
+		"""
+		Frame frameNumber's region (an array the next Read overwrites), or None
+		when the ring doesn't hold that frame whole; why then says why:
+		"not_yet" (its slot holds an earlier frame, or none), "replaced" (a
+		later frame) or "replaced_while_read" (the camera began writing that
+		slot again as the region was copied), and held which frame its slot
+		held.
+		"""
+		ring = self.reader.ring
+		n = int(frameNumber)
+		s = n % ring.slots
+		fields = ring.slotFields[s]
+		end = int(fields[END])
+		if end != n:
+			self.why, self.held = ("replaced" if end > n else "not_yet"), end
+			return None
+		_Acquire() # end read before the region
+		np.copyto(self.out, self.views[s])
+		_Acquire() # and the region before begin
+		begin = int(fields[BEGIN])
+		if begin != n:
+			self.why, self.held = "replaced_while_read", begin
+			return None
+		self.why, self.held = None, n
+		return self.out
+
+	def Close(self):
+		# Before its ring closes: shared memory can't close while views into it are open
+		self.views = self.out = None
 
 
 # The frames a camera sends for each pixelFormatInput, as far as it says:
