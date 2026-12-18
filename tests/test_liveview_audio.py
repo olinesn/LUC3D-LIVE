@@ -12,6 +12,7 @@ import pytest
 
 pytest.importorskip("cv2")
 
+from campy import liveaudio
 from luc3d_live import liveview
 
 
@@ -37,6 +38,9 @@ def test_the_viewer_s_audio_key_is_off_at_first(tmp_path):
 		viewer.Key(ord("u"))
 		assert not viewer.showAudio and not viewer.audio.Running()
 		assert "audio_look_ms" in viewer.Summary(1.0)
+		viewer.audio.lastRing = liveaudio.RingTail(str(tmp_path / "ring.wav")) # as once it has read a ring
+		viewer.audio.lastRing.torn = 1
+		assert viewer.Summary(1.0)["audio_ring"] == {"moves": 0, "skipped": 0, "refused": 0, "torn": 1, "unsure": 0}
 	finally:
 		viewer.Close()
 	on = liveview.Viewer(liveview.ParseArgs(["--no-window", "--cameras", "1", "--name", "audiotest", "--audio",

@@ -210,8 +210,9 @@ Plus, 14 December 2026). The section says why when there is nothing to show
 (no recording yet, no audio in it, no ring buffer or .wav file yet, a file
 that cannot be read or has stopped growing). Its time is in the summary
 (audio_look_ms; audio_ring: the looks that found new samples, skipped any,
-or were refused the file; audio_list_ms: each listing of the folder; in
-Qt's window audio_show_ms).
+or were refused the file, and those whose pointer read wrong at first
+(torn) or never twice alike (unsure); audio_list_ms: each listing of the
+folder; in Qt's window audio_show_ms).
 
 Bookmarks
 ---------
@@ -3499,7 +3500,7 @@ class Viewer:
 			**({"audio_list_ms": {"p50": P(self.audio.listMs, 50), "p99": P(self.audio.listMs, 99),
 				"max": max(self.audio.listMs)}} if self.audio is not None and self.audio.listMs else {}),
 			**({"audio_ring": {"moves": self.audio.lastRing.moves, "skipped": self.audio.lastRing.skipped,
-				"refused": self.audio.refused}} if self.audio is not None and self.audio.lastRing is not None else {}),
+				"refused": self.audio.refused, "torn": self.audio.lastRing.torn, "unsure": self.audio.lastRing.unsure}} if self.audio is not None and self.audio.lastRing is not None else {}),
 			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
 				if self.audioShowMs else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),
