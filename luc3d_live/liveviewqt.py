@@ -43,6 +43,7 @@ import os, signal, sys, time, traceback
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from campy import liveaudio # campy's ring buffer reader (its strip's columns)
 from campy import qtask # campy's question before q or Esc closes a window
 from luc3d_live import liveview
 from luc3d_live.liveview import Say
@@ -188,6 +189,147 @@ class Picture(QtWidgets.QWidget):
 		self.window_.Changed()
 
 
+def Wrapped(image, fmt=QtGui.QImage.Format_BGR888):
+	# A QImage of a contiguous numpy image, sharing its memory (keep the array while the QImage is used)
+	h, w = image.shape[:2]
+	return QtGui.QImage(image.data, w, h, image.strides[0], fmt)
+
+
+class TapeView:
+	"""
+	One channel's tape (liveaudio.Tape) as Qt draws it: its pixels in a
+	QImage of the same width (pixel p at p % n), to which Add puts only the
+	pixels drawn since it last did (all of them when the section coloured
+	them again from a new floor), and its labels' text.
+	"""
+
+	def __init__(self, tape):
+		self.image = QtGui.QImage(tape.n, tape.h, QtGui.QImage.Format_RGB32)
+		self.image.fill(Qt.black)
+		self.end = None # the first pixel not put in yet
+		self.coloured = None # the tape's colouring its pixels are of (Tape.coloured)
+		self.labels = {} # text: (its image, how far left and up of Put's place it is drawn)
+
+	def Add(self, shown):
+		"""The pixels of shown (liveaudio.Shown) not put in yet, put in: how many."""
+		tape = shown.tape
+		if self.coloured != shown.coloured or self.end is None: # all of them (a new floor)
+			first = shown.end - tape.n
+		else:
+			first = max(self.end, shown.end - tape.n)
+		self.end, self.coloured = shown.end, shown.coloured
+		if shown.end <= first:
+			return 0
+		painter = QtGui.QPainter(self.image)
+		p = first
+		while p < shown.end:
+			a = p % tape.n
+			k = min(shown.end - p, tape.n - a)
+			pixels = np.ascontiguousarray(shown.colors[:, a:a + k])
+			painter.drawImage(a, 0, Wrapped(pixels))
+			p += k
+		painter.end()
+		return shown.end - first
+
+	def Label(self, text):
+		# The text in liveaudio's font (Put, at its labels' size), as an image to draw over the strip: its colour
+		# where Put would draw it, its coverage the alpha (premultiplied)
+		if text not in self.labels:
+			(w, h), base = liveaudio.cv2.getTextSize(text, liveaudio.FONT, liveaudio.LABEL_SIZE, 1)
+			mask = np.zeros((h + base + 4, w + 4, 3), np.uint8)
+			liveaudio.Put(mask, text, (2, h + 2), (255, 255, 255), liveaudio.LABEL_SIZE)
+			alpha = mask[..., 0].astype(np.uint16)
+			bgra = np.empty(mask.shape[:2] + (4,), np.uint8)
+			for c in range(3):
+				bgra[..., c] = (alpha * liveaudio.TEXT[c] + 127) // 255
+			bgra[..., 3] = alpha
+			self.labels[text] = (Wrapped(bgra, QtGui.QImage.Format_ARGB32_Premultiplied).copy(), (2, h + 2))
+		return self.labels[text]
+
+
+class AudioView(QtWidgets.QWidget):
+	"""
+	The audio section (u), under the view and as wide as it. Its thread draws
+	the levels' part (liveaudio.Section.Drawn) as new sound comes (30 times a
+	second, with RECORDER's steps): that is painted again only then, and only
+	outside the strips, from the section's own picture. Each channel's strip
+	is placed at the moment it is shown (Show: liveaudio.Section.Place) and
+	painted from its tape's pixels (TapeView), which get only the pixels new
+	since; only the strips are painted again when only they moved. Nothing
+	as large as the section is copied or converted with each result, as was
+	before (Section.Picture: a copy of the whole picture, each strip put in,
+	a new QPixmap of it, and a QLabel painting all of it).
+	"""
+
+	def __init__(self, viewer):
+		super().__init__()
+		self.viewer = viewer
+		self.setAttribute(Qt.WA_OpaquePaintEvent) # paintEvent covers every pixel
+		self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+		self.drawn = None # the section's picture (numpy) the back is of
+		self.back = None # it, for Qt (sharing its memory)
+		self.tapes = {} # Tape: its TapeView
+		self.strips = [] # (liveaudio.Shown, the pixel right of its right edge): as last placed
+		self.added = 0 # pixels put into tapes' views, all told
+
+	def Show(self, section, now=None):
+		"""The section as it is now, each strip placed at now (Now's), to be painted: where each was placed (a new
+		list each time; Section.Place), or None when there is nothing new to show."""
+		image, shown = section.Drawn()
+		if image is None or (not shown and image is self.drawn):
+			return None
+		whole = image is not self.drawn
+		if whole: # painted from as it is, outside the strips: the section never changes a picture it gave
+			self.drawn = np.ascontiguousarray(image)
+			self.back = Wrapped(self.drawn)
+		placed = section.Place(shown, now)
+		tapes = {}
+		for s in shown:
+			view = tapes[s.tape] = self.tapes.get(s.tape) or TapeView(s.tape)
+			self.added += view.Add(s)
+		self.tapes = tapes
+		self.strips = [(s, right) for s, (right, edge) in zip(shown, placed)]
+		if whole:
+			self.update()
+		else: # only the strips moved: only they are painted again
+			self.update(self.Strips())
+		return placed
+
+	def Strips(self):
+		# Where the strips are, as a QRegion
+		region = QtGui.QRegion()
+		for s, right in self.strips:
+			region += QtCore.QRect(s.x, s.y, s.tape.w, s.tape.h)
+		return region
+
+	def paintEvent(self, event):
+		start = time.perf_counter()
+		painter = QtGui.QPainter(self)
+		back = self.back
+		outside = event.region() - self.Strips() # the levels' part, not under a strip
+		if not outside.isEmpty():
+			painter.setClipRegion(outside)
+			if back is None or back.width() < self.width() or back.height() < self.height():
+				painter.fillRect(self.rect(), QtGui.QColor(*liveaudio.BACK[::-1]))
+			if back is not None:
+				painter.drawImage(0, 0, back)
+			painter.setClipping(False)
+		for s, right in self.strips:
+			view, h = self.tapes.get(s.tape), s.tape.h
+			if view is None:
+				continue
+			pieces, black = s.Pieces(right)
+			if black > 0:
+				painter.fillRect(s.x, s.y, black, h, Qt.black)
+			for x, a, k in pieces:
+				painter.drawImage(s.x + x, s.y, view.image, a, 0, k, h)
+			for text, (x, y) in s.Labels():
+				label, (dx, dy) = view.Label(text)
+				painter.drawImage(x - dx, y - dy, label)
+		painter.end()
+		self.viewer.audioPaintMs.append((time.perf_counter() - start) * 1e3)
+
+
 class Note(QtWidgets.QLineEdit):
 	"""The note for the next bookmark: Esc leaves it (cleared), rather than quitting."""
 
@@ -226,12 +368,9 @@ class Window(QtWidgets.QWidget):
 		self.start = time.monotonic()
 		self.picture = Picture(self)
 		# The audio section (u): its picture, drawn by its own thread, under the view and as wide as it
-		self.audioView = QtWidgets.QLabel()
-		self.audioView.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
-		self.audioView.setStyleSheet("QLabel { background: #121212; }")
-		self.audioView.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+		self.audioView = AudioView(viewer)
 		self.audioView.hide()
-		self.audioShown = None # the picture shown
+		self.audioShown = None # where its strips were placed when last shown (AudioView.Show)
 		self.audioAt = -1e9 # when (time.monotonic) it was last shown
 		panel = QtWidgets.QWidget()
 		panel.setFixedWidth(PANEL_WIDTH)
@@ -416,8 +555,8 @@ class Window(QtWidgets.QWidget):
 			self.ShowAudio()
 
 	def ShowAudio(self):
-		# The audio section's picture at this moment, when it is shown: its thread reads the sound and draws it, and
-		# each channel's strip is put where its pace says now (liveaudio.Section.Picture)
+		# The audio section at this moment, when it is shown: its thread reads the sound and draws it, and each
+		# channel's strip is placed where its pace says now and painted there (AudioView)
 		viewer = self.viewer
 		audio = viewer.audio
 		if not viewer.showAudio or audio is None:
@@ -428,14 +567,10 @@ class Window(QtWidgets.QWidget):
 		if self.audioView.height() != h:
 			self.audioView.setFixedHeight(h)
 		audio.Want(self.audioView.width(), h)
-		picture = audio.Picture()
-		if picture is None or picture is self.audioShown:
+		placed = self.audioView.Show(audio)
+		if placed is None:
 			return
-		self.audioShown = picture
-		self.audioImage = np.ascontiguousarray(picture)
-		ph, pw = self.audioImage.shape[:2]
-		self.audioView.setPixmap(QtGui.QPixmap.fromImage(QtGui.QImage(self.audioImage.data, pw, ph,
-			self.audioImage.strides[0], QtGui.QImage.Format_BGR888)))
+		self.audioShown = placed
 		viewer.audioShowMs.append((time.perf_counter() - start) * 1e3)
 
 	def Redraw(self):

@@ -217,7 +217,8 @@ or were refused the file, and those whose pointer read wrong at first
 (torn) or never twice alike (unsure); audio_list_ms: each listing of the
 folder; audio_strip: the strip's pictures shown a second, how far its sound
 moved from one to the next and how far it was behind the newest sound read;
-in Qt's window audio_show_ms).
+in Qt's window audio_show_ms, placing the strips and adding their new
+pixels, and audio_paint_ms, painting the section).
 
 Bookmarks
 ---------
@@ -1943,6 +1944,7 @@ class Viewer:
 		self.audio = None # liveaudio.Section, once shown
 		self.showAudio = False
 		self.audioShowMs = deque(maxlen=KEPT) # the window's showing of its picture (Qt's), not in drawMs
+		self.audioPaintMs = deque(maxlen=KEPT) # ... and Qt's painting of it (liveviewqt.AudioView)
 		if args.audio:
 			self.ToggleAudio()
 
@@ -3508,6 +3510,8 @@ class Viewer:
 				"refused": self.audio.refused, "torn": self.audio.lastRing.torn, "unsure": self.audio.lastRing.unsure}} if self.audio is not None and self.audio.lastRing is not None else {}),
 			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
 				if self.audioShowMs else {}),
+			**({"audio_paint_ms": {"p50": P(self.audioPaintMs, 50), "p99": P(self.audioPaintMs, 99)}}
+				if self.audioPaintMs else {}),
 			**({"audio_strip": strip} if self.audio is not None and (strip := self.audio.Strip()) else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),
 			**self.HealthSummary(),
