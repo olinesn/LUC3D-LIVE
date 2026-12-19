@@ -150,7 +150,10 @@ Fields of each row:
 
 and with --calibration:
 
-  pose3d_ns      when the 3D poses were made (host clock)
+  pose3d_ns      when the 3D poses were made (host clock). What only the
+                 next set needs is done after the row is out (pose3d's
+                 Update(later=True), then Finish): the summary's
+                 pose3d_after_ms
   points3d       per animal (identity), per node: x, y, z in the calibration's
                  units (mm); NaN when fewer than 2 cameras saw it
   members        per animal, per camera: which of that camera's animals it
@@ -2974,11 +2977,15 @@ class Pose3D:
 				"; ".join("{camera}'s frames are {feed[0]}x{feed[1]}, its calibration's {calibration[0]}x"
 				"{calibration[1]}".format(**s) for s in self.sizes)))
 
-	def Update(self, keypoints, scores, frame):
+	def Update(self, keypoints, scores, frame, later=False):
+		# later: what only the next set needs is left to Finish (pose3d.Tracker.Update)
 		self.Watch(frame)
 		if not self.fastSaid:
 			self.SayFast()
-		return self.tracker.Update(keypoints, scores, frame=frame)
+		return self.tracker.Update(keypoints, scores, frame=frame, later=later)
+
+	def Finish(self):
+		self.tracker.Finish()
 
 	def SayFast(self):
 		# Once: whether the 3D step runs in numba's compiled loops or in numpy (the same numbers either way)
@@ -3085,11 +3092,21 @@ class Pose3DThread:
 				continue
 			row, frames, inference = item
 			try:
-				# Which animal is which across the cameras, and its 3D pose
+				# Which animal is which across the cameras, and its 3D pose. What only the next set
+				# needs (each animal's 3D that it is matched against) is done once this set's row is
+				# out (Finish): its 3D poses come that much sooner, and are the same
+				finish = getattr(self.tracker, "Finish", None)
 				start = time.perf_counter_ns()
-				poses = self.tracker.Update(row["keypoints"], row["peak_vals"], int(row["frame"]))
+				if finish is not None:
+					poses = self.tracker.Update(row["keypoints"], row["peak_vals"], int(row["frame"]), later=True)
+				else:
+					poses = self.tracker.Update(row["keypoints"], row["peak_vals"], int(row["frame"]))
 				pose3d_ns, pose3d_pc = hostclock.HostNs(), time.perf_counter_ns()
 				self.log.Add(row, frames, poses, pose3d_ns, durations=(inference, pose3d_pc - start))
+				if finish is not None:
+					start = time.perf_counter_ns()
+					finish()
+					self.log.AddFinish(time.perf_counter_ns() - start)
 			except BaseException as e:
 				self.error = e
 
@@ -3146,6 +3163,7 @@ class Log:
 		self.file = GrowingNpy(path, self.rows_type, header_bytes=1024)
 		# The numbers for the summary's percentiles, in ns: bounded memory on a run of days (campy/runstats.py)
 		self.latency_3d, self.pose3d = runstats.Values(), runstats.Values()
+		self.pose3d_after = runstats.Values() # the 3D step's part done after the row is out (Pose3DThread)
 		self.outside = 0 # animals not found because their 3D was outside the cage, over every set
 		self.writer = Writer("campy-live log", path)
 		self.error = None # a write that failed, said when closing and in the summary (log_error)
@@ -3223,6 +3241,10 @@ class Log:
 			self.latency_3d.Add(pose3d_ns - host.max())
 			self.pose3d.Add(pose3d_ns - done_ns if pose3d is None else pose3d)
 
+	def AddFinish(self, ns):
+		# The 3D step's part done after the set's row (pose3d.Tracker.Finish), in ns
+		self.pose3d_after.Add(ns)
+
 	def Write(self):
 		# Hands the rows to the writer thread
 		if self.rows:
@@ -3250,6 +3272,7 @@ class Log:
 			"wait_and_read_ms": Ms(self.read), "inference_ms": Ms(self.predict), # upload, model, results back
 			"host_time_spread_ms": Ms(self.spread),
 			"latency_to_3d_from_last_frame_ms": Ms(self.latency_3d), "pose3d_ms": Ms(self.pose3d),
+			"pose3d_after_ms": Ms(self.pose3d_after),
 			"outside_cage": self.outside,
 			**({"log_error": self.error} if self.error else {})}
 
