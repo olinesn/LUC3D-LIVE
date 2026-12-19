@@ -517,7 +517,7 @@ def test_the_cameras_trails_length_and_shade_from_the_panel(qt, window):
 	assert length.currentText() == "0.3 s"
 
 
-def test_the_audio_section_under_the_view(qt, window, tmp_path):
+def test_the_audio_section_under_the_view(qt, window, tmp_path, capsys):
 	# u (or its box, off at first) shows the audio section under the view, as wide as it, from the recording's
 	# audio folder (the one the cameras' feeds say); the view gives it the room. Its picture is drawn by its own
 	# thread and only shown here
@@ -553,6 +553,23 @@ def test_the_audio_section_under_the_view(qt, window, tmp_path):
 	window.Result(10) # the view, at its new size
 	w, h = win.picture.Pixels()
 	assert win.picture.image.shape == (h, w, 3)
+	# Shown with each result, in step with the cameras (its strip where its pace says at that moment); on its own
+	# timer only while no result has come for AUDIO_ALONE_S
+	win.audioTimer.stop()
+	shows, before, at = len(viewer.audioShowMs), win.audioShown, time.monotonic()
+	window.Result(11)
+	assert len(viewer.audioShowMs) == shows + 1 and win.audioShown is not before and win.audioAt >= at
+	win.AudioAlone() # a result has just come: not again
+	assert len(viewer.audioShowMs) == shows + 1
+	# Past AUDIO_ALONE_S, not on it: on Windows before Python 3.13, time.monotonic moves on every 15.6 ms, and two
+	# reads in one tick give now - audioAt a rounding under it (0.04999...) about 4 times in 10
+	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S + 0.02
+	win.AudioAlone()
+	assert len(viewer.audioShowMs) == shows + 2
+	strip = viewer.Summary(1.0)["audio_strip"] # how it moved, as shown, and said at the end (campy-live-view.log)
+	assert strip["shown"] >= 2 and strip["step_ms"]["p50"] >= 0 and strip["behind_ms"]["p50"] >= 0
+	liveview.Finish(viewer, 1.0, types.SimpleNamespace(summary=""))
+	assert "Audio strip: " in capsys.readouterr().out
 	box.click() # off: hidden, its thread stopped, the view as tall as before
 	qt.app.processEvents()
 	assert not viewer.showAudio and win.audioView.isHidden() and not viewer.audio.Running()

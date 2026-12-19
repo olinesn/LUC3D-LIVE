@@ -23,7 +23,8 @@ camera alone, g every camera, the arrows the previous or next camera, \\ the
 again, shift 0 one frame pixel for one screen pixel; p (or d) and r
 (LUC3D's: the predictions and the reprojections) and l what is drawn, t the trails, o the occupancy; u
 the audio section (campy/liveaudio.py: each microphone's level and
-spectrogram, in a strip under the view, as wide as it; off at first); z the
+spectrogram, in a strip under the view, as wide as it, shown with each
+result so it moves in step with the cameras; off at first); z the
 window to the view; space pause; s save the view as a PNG (with its text);
 q or Esc quit, once "Close the viewer?" is answered yes ("Keep it open" is
 the default: a key pressed by mistake never closes it; campy/qtask.py).
@@ -49,7 +50,8 @@ from luc3d_live.liveview import Say
 Qt = QtCore.Qt
 PANEL_WIDTH = 330 # px, the panel beside the view
 PANEL_EVERY_S = 0.2 # the panel's text, said again this often
-AUDIO_EVERY_MS = 50 # the audio section's picture (drawn by its own thread) shown again this often
+AUDIO_EVERY_MS = 16 # with no result to show (none, or paused), the audio section shown again this often
+AUDIO_ALONE_S = 0.05 # ... once no result has come for this long (else it is shown with each result)
 KEYS = {Qt.Key_Left: "left", Qt.Key_Right: "right", Qt.Key_Up: "up", Qt.Key_Down: "down", Qt.Key_Escape: 27}
 BUTTONS = {Qt.LeftButton: "left", Qt.RightButton: "right", Qt.MiddleButton: "middle"}
 
@@ -230,6 +232,7 @@ class Window(QtWidgets.QWidget):
 		self.audioView.setAlignment(Qt.AlignLeft | Qt.AlignTop)
 		self.audioView.hide()
 		self.audioShown = None # the picture shown
+		self.audioAt = -1e9 # when (time.monotonic) it was last shown
 		panel = QtWidgets.QWidget()
 		panel.setFixedWidth(PANEL_WIDTH)
 		panel.setStyleSheet("QWidget { background: #181818; color: #e6e6e6; font-size: 12px; } "
@@ -361,7 +364,8 @@ class Window(QtWidgets.QWidget):
 		self.timer.timeout.connect(self.Tick)
 		self.timer.start(max(1, int(round(args.poll_ms))))
 		self.audioTimer = QtCore.QTimer(self)
-		self.audioTimer.timeout.connect(self.ShowAudio)
+		self.audioTimer.setTimerType(Qt.PreciseTimer)
+		self.audioTimer.timeout.connect(self.AudioAlone)
 		self.audioTimer.start(AUDIO_EVERY_MS)
 
 	# -- each tick
@@ -391,6 +395,7 @@ class Window(QtWidgets.QWidget):
 		if got is not None:
 			image, frame, row = got
 			self.picture.Show(image, viewer.words)
+			self.ShowAudio() # in step with the cameras
 			feed = viewer.readers is not None
 			if self.raised is None or (feed and not self.raised):
 				self.Raise() # in front when it opens, and when a recording's frames come
@@ -405,13 +410,20 @@ class Window(QtWidgets.QWidget):
 			self.picture.words = viewer.words.Items() if viewer.words is not None else []
 			self.picture.update()
 
+	def AudioAlone(self):
+		# The audio section, shown on its own while no result comes (with each result, else)
+		if time.monotonic() - self.audioAt >= AUDIO_ALONE_S:
+			self.ShowAudio()
+
 	def ShowAudio(self):
-		# The audio section's newest picture, when it is shown: only shown here (its thread reads and draws it)
+		# The audio section's picture at this moment, when it is shown: its thread reads the sound and draws it, and
+		# each channel's strip is put where its pace says now (liveaudio.Section.Picture)
 		viewer = self.viewer
 		audio = viewer.audio
 		if not viewer.showAudio or audio is None:
 			return
 		start = time.perf_counter()
+		self.audioAt = time.monotonic()
 		h = audio.Height()
 		if self.audioView.height() != h:
 			self.audioView.setFixedHeight(h)

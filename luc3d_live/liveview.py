@@ -203,6 +203,9 @@ and a spectrogram of the last --audio-seconds (5) from 20 to 125 kHz
 the one the cameras' feeds say (as for the bookmarks), or --audio-folder. A
 thread of its own reads the audio as it is recorded and draws the section
 (campy/liveaudio.py says how), so the cameras' view does not wait for it.
+Each channel's spectrogram moves on evenly, a steady lag behind the newest
+sound read, and Qt's window shows it with each result, in step with the
+cameras.
 RECORDER lets no program read its .wav files while it writes them, so this
 needs its ring buffer on (avisoft.ring: true): the section then reads
 <recording>/audio/ring.wav, about 40-90 ms behind the sound (Dell Pro Tower
@@ -212,7 +215,9 @@ that cannot be read or has stopped growing). Its time is in the summary
 (audio_look_ms; audio_ring: the looks that found new samples, skipped any,
 or were refused the file, and those whose pointer read wrong at first
 (torn) or never twice alike (unsure); audio_list_ms: each listing of the
-folder; in Qt's window audio_show_ms).
+folder; audio_strip: the strip's pictures shown a second, how far its sound
+moved from one to the next and how far it was behind the newest sound read;
+in Qt's window audio_show_ms).
 
 Bookmarks
 ---------
@@ -3503,6 +3508,7 @@ class Viewer:
 				"refused": self.audio.refused, "torn": self.audio.lastRing.torn, "unsure": self.audio.lastRing.unsure}} if self.audio is not None and self.audio.lastRing is not None else {}),
 			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
 				if self.audioShowMs else {}),
+			**({"audio_strip": strip} if self.audio is not None and (strip := self.audio.Strip()) else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),
 			**self.HealthSummary(),
 			"text_over_ms": {"p50": P(self.wordsMs, 50), "p99": P(self.wordsMs, 99)},
@@ -3693,6 +3699,11 @@ def Finish(viewer, seconds, args):
 		s=summary["shown_after_frame_ms"], r=summary["results_here_after_frame_ms"], **summary))
 	if summary["bookmarks"]:
 		Say("{} bookmarks, in {}.".format(summary["bookmarks"], ", ".join(summary["bookmark_files"])))
+	if "audio_strip" in summary:
+		a = summary["audio_strip"]
+		Say("Audio strip: {per_s:g} pictures a second, each {s[p50]:g} ms of sound on (p1 {s[p1]:g}, p99 {s[p99]:g}; "
+			"{still} not moved), {b[p50]:g} ms behind the newest sound read (p99 {b[p99]:g}).".format(s=a["step_ms"],
+			b=a["behind_ms"], **a))
 	if args.summary:
 		with open(args.summary, "w") as f:
 			strictjson.dump(summary, f, indent=2)
