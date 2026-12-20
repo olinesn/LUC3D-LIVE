@@ -33,7 +33,8 @@ NO FRAMES is left to campy-acquire's watch, which says it already. What it
 finds goes into alerts-live.log in the recording's folder (the cameras'
 feeds say which), one JSON object a line as alerts.log (notify.Notifier.Log),
 whether or not the alerts file names a channel: campy-acquire writes
-alerts.log, and each file has one writer.
+alerts.log, campy-session's devices' watch alerts-devices.log
+(campy/devicewatch.py), and each file has one writer.
 
 It needs only numpy and the standard library, as campy-live-view's checks
 do: run it in campy-live's environment, or campy's. It waits for the feed
