@@ -568,7 +568,8 @@ class StandInPico:
 	says no pulses yet."""
 
 	def __init__(self, tmp_path, writes):
-		sys.path.insert(0, os.path.join(os.path.dirname(HERE), "chronicrecord"))
+		# campy's chronicrecord folder, beside its tests folder (CAMPY_TESTS, set by tests/conftest.py)
+		sys.path.insert(0, os.path.join(os.path.dirname(os.environ["CAMPY_TESTS"]), "chronicrecord"))
 		import chronic_control as cc
 		self.session = cc.Session(cc.Settings(), "COM0", str(tmp_path / "pico"), str(tmp_path / "pico_logs"))
 		self.session.t0_wall = time.time() - 1.0 # its status's bout: the first's (its gate open 1 s in)
