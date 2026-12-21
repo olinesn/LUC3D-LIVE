@@ -425,8 +425,12 @@ class CameraFrames:
 	such read. Until one is seen the bout's pulses have no frame numbers (-1),
 	and they get theirs once one is; a bout with none at all (a reader held up
 	from SETTLED_S after the bout before's end to past this one's) has none.
-	Nor has the rest of a bout whose samples SpikeGLX no longer had: its
-	pulses can't be counted.
+
+	Held up longer than SpikeGLX keeps samples (8 s, 2 s at the least),
+	SpikeGLX refuses the read ("FETCH: Too late."): it goes on from the
+	OneBox's newest samples, in one jump, counted (skipped). The pulses it
+	skipped can't be counted, so the rest of a bout under way has no frame
+	numbers; the next bout is numbered as any is, from the quiet before it.
 
 	This is the live view's: a camera that dropped a frame is off by one
 	from then on. The recording's exact timeline is campy-align's and
@@ -434,6 +438,7 @@ class CameraFrames:
 	"""
 
 	POLL_S = 0.25 # the Pico's count read at most this often (of OneBox samples read)
+	KEPT_S = 2.0 # SpikeGLX keeps at least this much of a stream: a read refused further behind may be too late
 	SETTLED_S = 2.0 # a read this long after a bout's last pulse has that bout in the Pico's count
 	MARGIN_S = 0.1 # a read this long before one of a bout's pulses doesn't have that bout in it
 
@@ -453,6 +458,7 @@ class CameraFrames:
 		self.rises = np.zeros(0, np.int64) # recent rises (OneBox samples) and their frames
 		self.frames = np.zeros(0, np.int64)
 		self.anchor = None # (probe sample, OneBox sample): the same moment
+		self.skipped = 0 # OneBox samples skipped: SpikeGLX no longer had them
 		self.state = "not started"
 		self.bout = None
 
@@ -526,11 +532,20 @@ class CameraFrames:
 		data, nd = POINTER(c_short)(), c_int()
 		chans = (c_int * 1)(self.chan)
 		head = sglx.c_sglx_fetch(byref(data), byref(nd), h, 1, self.obx_ip, self.next, int(self.rate * 2), chans, 1, 1)
-		if head == 0 or nd.value == 0:
+		if head == 0:
+			# SpikeGLX refuses a read that starts before the oldest sample it still has ("FETCH: Too late."): asking on
+			# from there, the reader would be refused again and again, and see no camera pulse for the rest of the run.
+			# On from the OneBox's newest samples instead, in one jump (as SpikeGLXSource does). Any other refused read
+			# more than KEPT_S behind, the same: it may be the same refusal, said otherwise
+			error = self.source.conn.Error() # before another call sets its own
+			count = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
+			if "too late" in error.lower() or count - self.next > self.KEPT_S * self.rate:
+				self.SkipTo(count)
 			return none
-		if head > self.next: # samples gone: a bout seen from its middle can't be counted, nor the rest of one under way
-			self.watched, self.last_rise = int(head), None
-			self.base, self.waiting = None, False
+		if nd.value == 0:
+			return none
+		if head > self.next: # samples gone (SpikeGLX's fetch answers from the sample asked for, but one that didn't)
+			self.Lost(int(head))
 		bits = (np.ctypeslib.as_array(data, shape=(nd.value,)).astype(np.int32) >> self.bit) & 1
 		prev = np.concatenate([[self.level], bits[:-1]])
 		rises = np.flatnonzero((bits == 1) & (prev == 0)) + int(head)
@@ -559,6 +574,20 @@ class CameraFrames:
 		self.rises, self.frames = self.rises[-4000:], self.frames[-4000:]
 		return self.ToProbe(rises), frames
 
+	def SkipTo(self, count):
+		"""On from the OneBox's newest samples (50 ms before its count), each one skipped counted once."""
+		jump = count - int(self.rate * 0.05)
+		if jump > self.next:
+			self.skipped += jump - self.next
+			self.next = jump
+			self.Lost(jump)
+
+	def Lost(self, head):
+		"""The samples before head, from where the last read ended, gone: a bout seen from its middle can't be counted,
+		nor the rest of one under way. A pulse under way at head isn't a rise (its start was before)."""
+		self.watched, self.last_rise, self.level = head, None, 1
+		self.base, self.waiting = None, False
+
 	def ToProbe(self, obx):
 		p, o = self.anchor
 		return (p + (np.asarray(obx, np.float64) - o) * self.source.stream.rate / self.rate).round().astype(np.int64)
@@ -582,6 +611,8 @@ class CameraFrames:
 		latest = int(self.frames[-1]) if len(self.frames) else None
 		return {"state": self.state, "frame": latest if latest is not None and latest >= 0 else None,
 			"known": latest is not None and latest >= 0, "bout": self.bout, "pulses_seen": len(self.rises),
+			# OneBox samples SpikeGLX no longer had when read (held up longer than it keeps them): pulses not counted
+			"skipped_s": self.skipped / self.rate if self.rate else 0.0,
 			# a bout under way whose first frame is still to come (one that ended without it has none)
 			"waiting": self.waiting and self.last_rise is not None and self.next - self.last_rise <= self.gap_s * self.rate}
 

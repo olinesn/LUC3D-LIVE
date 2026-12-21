@@ -584,17 +584,17 @@ class StandInPico:
 			self.session.WriteStatus()
 
 
-def CameraRun(tmp_path, monkeypatch, recording, bouts, writes, until_s, hold=None):
+def CameraRun(tmp_path, monkeypatch, recording, bouts, writes, until_s, hold=None, too_late=None):
 	"""The live reader with CameraFrames, on simulated time: the stand-in SpikeGLX's OneBox carries camera pulses at
 	60 a second in bouts ([start s from the run's start, pulses], ...), and a StandInPico writes its status at the
 	run's times in writes. Reading starts 1.5 s into the run and goes on to until_s. hold: (s, seconds): once the run
 	is s old, the reader is held up that long between two reads (this computer busy), while the Pico writes on.
 	Returns the spikes found (their samples and frames), every camera pulse the reader found (its OneBox sample) with
 	the frame it gave the view then and the one it has for it at the end, the CameraFrames, and its status after each
-	read ([run s, status])."""
+	read ([run s, status]). too_late: the stand-in SpikeGLX's error for a read older than it keeps (default its own)."""
 	data, geometry, truth = recording
 	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :32], run_s=1.5,
-		camera={"fps": FPS, "bit": 2, "bouts": bouts})
+		camera={"fps": FPS, "bit": 2, "bouts": bouts}, **({"too_late": too_late} if too_late else {}))
 	t_run = clock() - 1.5
 	pico = StandInPico(tmp_path, writes)
 	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
@@ -696,8 +696,9 @@ def test_each_spike_gets_its_camera_frame(tmp_path, monkeypatch, recording):
 	# bout 2's (the count may not yet have bout 1 in it), nor while bout 2 went on. Bout 2 can't be numbered: -1, not
 	# bout 3's frames. Bout 3 is
 	(BOUTS, (5.0, 3.4), [(10.0, 11.0)], [(6.5, 7.5)]),
-	# Held up past the stand-in SpikeGLX's 4 s of samples, in a bout of 10 s: the pulses SpikeGLX no longer had can't
-	# be counted, so the rest of the bout isn't numbered, rather than numbered from too few
+	# Held up past the stand-in SpikeGLX's 4 s of samples, in a bout of 10 s: SpikeGLX refuses the read, and the reader
+	# goes on from its newest samples (the next test). The pulses SpikeGLX no longer had can't be counted, so the rest
+	# of the bout isn't numbered, rather than numbered from too few
 	([[0.5, 210], [6.5, 60], [10.0, 600]], (11.0, 4.5), [(6.5, 7.5), (10.0, 10.9)], [(11.6, 16.5)]),
 	# Bout 2 after a quiet of only 1.5 s, under settled_s (2 s): the reader can't tell the Pico's count has bout 1 in
 	# it until 2 s after bout 1's last pulse. It waits for a read then, giving -1 meanwhile, and numbers those pulses
@@ -723,3 +724,32 @@ def test_a_held_up_reader_never_gives_a_bout_another_bout_s_frames(tmp_path, mon
 		r = (rises / OBX_RATE >= 5.5) & (rises / OBX_RATE < 6.5)
 		assert r.sum() == 60 and (given[r][:5] == -1).all() and (final[r] == TrueFrames(bouts, rises[r])[0]).all()
 		assert any(status["waiting"] and not status["known"] for t, status in statuses if 5.5 < t < 6.0)
+
+
+@pytest.mark.parametrize("bouts, writes, hold, said, numbered, unnumbered", [
+	# Held up 4.5 s in the quiet after bout 2, past the stand-in SpikeGLX's 4 s of samples: bout 3, 3 s after the
+	# hold-up, numbered as any bout is
+	([[0.5, 210], [6.5, 60], [16.0, 60]], WRITES, (8.5, 4.5), None, [(6.5, 7.5), (16.0, 17.0)], []),
+	# The same, the refusal said otherwise: more than KEPT_S (2 s) behind, the same jump
+	([[0.5, 210], [6.5, 60], [16.0, 60]], WRITES, (8.5, 4.5), "FETCH: something else.", [(6.5, 7.5), (16.0, 17.0)],
+		[]),
+	# Held up 4.5 s in bout 3 (7 s long): the rest of it, after the hold-up, not numbered; bout 4 is, from the Pico's
+	# count with bout 3 in it (690)
+	([[0.5, 210], [6.5, 60], [10.0, 420], [20.0, 60]], WRITES + [[17.7, 420]], (11.0, 4.5), None,
+		[(6.5, 7.5), (10.0, 10.9), (20.0, 21.0)], [(15.6, 16.9)]),
+	], ids=["quiet-too-late", "quiet-other-error", "mid-bout-too-late"])
+def test_a_reader_held_up_longer_than_spikeglx_keeps_samples_goes_on_from_the_newest(tmp_path, monkeypatch, recording,
+	bouts, writes, hold, said, numbered, unnumbered):
+	# SpikeGLX keeps a stream's last 8 s (2 s at the least), and refuses a read that starts before them ("FETCH: Too
+	# late."). The OneBox's reader, asking on from where it was, was refused again and again: no camera pulse for the
+	# rest of the run, every spike's frame -1 (the probe's reader went on from SpikeGLX's newest samples, #786). Now it
+	# goes on from the OneBox's newest samples too, and counts what it skipped
+	until = max(b for _, b in numbered) + 0.6
+	sample, frame, rises, given, final, frames, statuses = CameraRun(tmp_path, monkeypatch, recording, bouts, writes,
+		until, hold, too_late=said)
+	CheckFrames(bouts, sample, frame, rises, given, final, numbered, unnumbered)
+	resumed = hold[0] + hold[1]
+	assert (rises / OBX_RATE > resumed).sum() > 10, "no camera pulse after the hold-up"
+	# What it skipped: the hold-up's samples, less the 50 ms it goes on from before SpikeGLX's newest
+	assert abs(frames.Status()["skipped_s"] - hold[1]) < 0.1, frames.Status()
+	assert not any(status["waiting"] for _, status in statuses) # each bout numbered from its first pulse, or not at all
