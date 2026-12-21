@@ -412,10 +412,30 @@ class CameraFrames:
 	within a frame period (-1 between bouts); probe samples become OneBox ones
 	through SpikeGLX's own sync (mapSample, once a read).
 
+	The Pico's count is right for a bout only while it stands still between
+	the bout before's end and this bout's: a reader held up past this bout's
+	end (this computer busy, SpikeGLX keeping 8 s of samples) would read a
+	count with the bout in it, and number the whole bout from the next one's
+	first frame. So the count is read every POLL_S, each read placed on the
+	OneBox's clock between SpikeGLX's sample counts just before and just
+	after it, and a bout takes it only from a read made SETTLED_S or more
+	after the bout before's last pulse (chronic_control.py rewrites its status
+	every second) and MARGIN_S or more before one of this bout's own pulses
+	(SpikeGLX's newest sample is that close to the hardware's): the newest
+	such read. Until one is seen the bout's pulses have no frame numbers (-1),
+	and they get theirs once one is; a bout with none at all (a reader held up
+	from SETTLED_S after the bout before's end to past this one's) has none.
+	Nor has the rest of a bout whose samples SpikeGLX no longer had: its
+	pulses can't be counted.
+
 	This is the live view's: a camera that dropped a frame is off by one
 	from then on. The recording's exact timeline is campy-align's and
 	chronicrecord/sync_match.py's.
 	"""
+
+	POLL_S = 0.25 # the Pico's count read at most this often (of OneBox samples read)
+	SETTLED_S = 2.0 # a read this long after a bout's last pulse has that bout in the Pico's count
+	MARGIN_S = 0.1 # a read this long before one of a bout's pulses doesn't have that bout in it
 
 	def __init__(self, source, obx_ip=0, camera_bit=2, pico_status=None, gap_s=1.0):
 		self.source, self.obx_ip, self.bit, self.pico_status, self.gap_s = source, obx_ip, camera_bit, pico_status, gap_s
@@ -427,6 +447,9 @@ class CameraFrames:
 		self.level = 0 # the camera bit at the last sample read
 		self.watched = None # the first OneBox sample read: a bout must start gap_s after it to be counted
 		self.last_rise, self.base, self.in_bout = None, None, 0 # the last rise; its bout's first frame; pulses in it
+		self.waiting = False # the bout seen from its first pulse, its first frame not yet known
+		self.quiet_from = None # the bout before's last pulse (or the first sample read): the quiet before this bout
+		self.reads, self.polled = [], None # the Pico's count: (OneBox sample count before, after, pulses); last poll
 		self.rises = np.zeros(0, np.int64) # recent rises (OneBox samples) and their frames
 		self.frames = np.zeros(0, np.int64)
 		self.anchor = None # (probe sample, OneBox sample): the same moment
@@ -447,6 +470,28 @@ class CameraFrames:
 		self.chan, self.rate = counts[0], sglx.c_sglx_getStreamSampleRate(h, 1, self.obx_ip)
 		self.state = "counting camera pulses on OneBox {} XD0 bit {}".format(self.obx_ip, self.bit)
 		return self.rate > 0
+
+	def Poll(self):
+		"""Read the Pico's count, every POLL_S of OneBox samples read, between SpikeGLX's sample counts."""
+		if not self.pico_status or (self.polled is not None and self.next - self.polled < self.POLL_S * self.rate):
+			return
+		self.polled = self.next
+		sglx, h = self.source.sdk, self.source.conn.h
+		before = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
+		pulses = self.PicoPulses()
+		after = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
+		if pulses is not None and 0 < before <= after:
+			self.reads.append((before, after, pulses))
+			del self.reads[:-1000]
+
+	def Settled(self, rise):
+		"""The Pico's count for the bout this rise is in: from the newest read made SETTLED_S after the quiet before
+		the bout began and MARGIN_S before this rise, or None."""
+		after, before = self.quiet_from + self.SETTLED_S * self.rate, rise - self.MARGIN_S * self.rate
+		for t0, t1, pulses in reversed(self.reads):
+			if t0 >= after and t1 < before:
+				return pulses
+		return None
 
 	def PicoPulses(self):
 		"""The Pico's camera pulses so far (its bouts already ended), or None."""
@@ -476,30 +521,42 @@ class CameraFrames:
 		if self.next is None or self.next > at + self.rate: # the start, or a new run
 			self.next = max(1, int(at))
 			self.watched, self.last_rise, self.level = self.next, None, 0
+			self.base, self.waiting, self.reads, self.polled = None, False, [], None
+		self.Poll()
 		data, nd = POINTER(c_short)(), c_int()
 		chans = (c_int * 1)(self.chan)
 		head = sglx.c_sglx_fetch(byref(data), byref(nd), h, 1, self.obx_ip, self.next, int(self.rate * 2), chans, 1, 1)
 		if head == 0 or nd.value == 0:
 			return none
-		if head > self.next: # samples gone: a bout seen from its middle can't be counted
+		if head > self.next: # samples gone: a bout seen from its middle can't be counted, nor the rest of one under way
 			self.watched, self.last_rise = int(head), None
+			self.base, self.waiting = None, False
 		bits = (np.ctypeslib.as_array(data, shape=(nd.value,)).astype(np.int32) >> self.bit) & 1
 		prev = np.concatenate([[self.level], bits[:-1]])
 		rises = np.flatnonzero((bits == 1) & (prev == 0)) + int(head)
 		self.level, self.next = int(bits[-1]), int(head) + len(bits)
-		frames = np.empty(len(rises), np.int64)
+		start = len(self.rises)
+		self.rises = np.concatenate([self.rises, rises])
+		self.frames = np.concatenate([self.frames, -np.ones(len(rises), np.int64)])
 		gap = self.gap_s * self.rate
-		for i, r in enumerate(rises):
+		for i, r in enumerate(rises.tolist()):
 			if r - (self.last_rise if self.last_rise is not None else self.watched) > gap: # a bout's first pulse
-				if self.last_rise is None and r - self.watched <= gap:
-					self.base = None # under way when the reading started
-				else:
-					self.base, self.in_bout = self.PicoPulses(), 0
-			frames[i] = -1 if self.base is None else self.base + self.in_bout
+				self.quiet_from = self.last_rise if self.last_rise is not None else self.watched
+				self.base, self.in_bout, self.waiting = None, 0, True
+				self.reads = [x for x in self.reads if x[0] >= self.quiet_from + self.SETTLED_S * self.rate]
+			if self.waiting: # this pulse may show a read was made before it: the bout's count, and its pulses' frames
+				self.base = self.Settled(r)
+				if self.base is not None:
+					self.waiting = False
+					j = start + i
+					k = min(self.in_bout, j) # its pulses before this one still in the list
+					self.frames[j - k:j] = self.base + np.arange(self.in_bout - k, self.in_bout)
+			if self.base is not None:
+				self.frames[start + i] = self.base + self.in_bout
 			self.in_bout += 1
-			self.last_rise = int(r)
-		self.rises = np.concatenate([self.rises, rises])[-4000:]
-		self.frames = np.concatenate([self.frames, frames])[-4000:]
+			self.last_rise = r
+		frames = self.frames[start:].copy()
+		self.rises, self.frames = self.rises[-4000:], self.frames[-4000:]
 		return self.ToProbe(rises), frames
 
 	def ToProbe(self, obx):
@@ -524,7 +581,9 @@ class CameraFrames:
 	def Status(self):
 		latest = int(self.frames[-1]) if len(self.frames) else None
 		return {"state": self.state, "frame": latest if latest is not None and latest >= 0 else None,
-			"known": latest is not None and latest >= 0, "bout": self.bout, "pulses_seen": len(self.rises)}
+			"known": latest is not None and latest >= 0, "bout": self.bout, "pulses_seen": len(self.rises),
+			# a bout under way whose first frame is still to come (one that ended without it has none)
+			"waiting": self.waiting and self.last_rise is not None and self.next - self.last_rise <= self.gap_s * self.rate}
 
 
 # ---------------------------------------------------------------- filtering and spikes
