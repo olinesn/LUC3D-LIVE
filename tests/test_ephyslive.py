@@ -297,48 +297,64 @@ def FakeState(tmp_path, data, **state):
 	return path
 
 
+class SimClock:
+	"""Simulated time, for the stand-in SpikeGLX and the reader both: it moves only when the test sleeps, so a busy
+	computer can't put the reader behind."""
+
+	def __init__(self, t=1000.0):
+		self.t = t
+
+	def __call__(self):
+		return self.t
+
+	def sleep(self, seconds):
+		self.t += seconds
+
+
+def SimulatedSpikeGLX(tmp_path, monkeypatch, data, **state):
+	"""The stand-in SpikeGLX on a simulated clock, its run 2 s old: the clock, for the reader too."""
+	from campy import spikeglx
+	clock = SimClock()
+	monkeypatch.setattr(spikeglx.Sdk(FAKE_SDK), "Now", clock)
+	path = FakeState(tmp_path, data, **dict({"t_run": clock() - 2.0}, **state))
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(path))
+	return clock, path
+
+
 def test_reads_spikeglx_live_with_read_only_calls(tmp_path, monkeypatch, recording):
+	# On simulated time: the stand-in SpikeGLX's samples come with the test's clock, which moves only by the loop's
+	# 20 ms pauses. On the computer's clock, a busy runner that held the test up for seconds put the reader that far
+	# behind, and the reader skipped ahead as it should: the test failed on its gaps (2 gaps on dev's ARM CI, 19
+	# December 2026; too few samples on GitHub's Python 3.9 five times on 29-30 November)
 	data, geometry, truth = recording
-	state = FakeState(tmp_path, data[:, :32])
-	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
-	source = el.SpikeGLXSource(FAKE_SDK)
+	clock, state = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :32])
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
 	engine = el.Engine(source)
 	fetched = [] # when each read that brought samples asked SpikeGLX for them (the source's own clock for every_s)
-	caught_up = False
-	t0 = time.monotonic()
-	# A second of the live stream, timed from the first piece (opening the stream and the filter's first piece took
-	# 0.3 s of a second timed from the start: GitHub's Python 3.9, 29 November 2026, 20,567 samples), then on until a
-	# read finds no backlog. Each part has its own deadline. The 10 s for the first piece used to end the second of
-	# reading too: when opening took over 9 s on a busy computer, the test stopped after the first piece (1,520
-	# samples; 30 of 48 runs, 6 at a time beside 12 busy loops on a Mac, 29 November 2026). And with no read once the
-	# second was up, a test held up just before it would lose the samples since its last read. The reads after the
-	# second take what came meanwhile, up to max_s each
 	began = None
-	while not caught_up:
-		now = time.monotonic()
-		if began is None and now - t0 > 10.0 or began is not None and now - began > 10.0:
-			break
-		if engine.stream is None:
-			engine.Start()
+	# A second of the live stream, timed from the first piece, then on until a read finds no backlog
+	for _ in range(500): # 10 s of simulated time
 		piece_n = engine.Step()
 		if piece_n:
-			began = began or time.monotonic()
+			began = clock() if began is None else began
 			fetched.append(source.fetched_at)
-			caught_up = time.monotonic() - began >= 1.0 and piece_n < int(RATE * source.max_s)
-		time.sleep(0.02)
-	assert began is not None, "no piece read in 10 s"
-	assert caught_up, "still behind 10 s after the first piece"
+			if clock() - began >= 1.0 and piece_n < int(RATE * source.max_s):
+				break
+		clock.sleep(0.02)
+	else:
+		pytest.fail("not caught up in 10 s: {} pieces".format(len(fetched)))
 	source.Close()
 	assert engine.stream is not None and len(engine.stream.uv) == 32 and engine.stream.rate == 30000
 	assert np.allclose(engine.stream.uv, UV)
 	assert np.allclose(engine.stream.geometry.z, geometry.z[:32]) # from its geomMap, given in alphanumeric order
 	assert engine.stats["samples"] > 0.8 * RATE and engine.stats["gaps"] == 0 and source.skipped == 0
+	# Every sample from the first read's (50 ms before SpikeGLX's newest) to the last read's newest
+	assert abs(engine.stats["samples"] - (int(RATE * 0.05) + RATE * (fetched[-1] - fetched[0]))) <= 1
 	assert engine.stats["spikes"] > 0
-	# At most a read every 50 ms (every_s), not one per 2 ms of samples: counted over the time the reads took, by the
-	# times the source itself spaces them by (when it asked SpikeGLX), so the bound is exact however long they took
-	assert engine.stats["reads"] == len(fetched)
-	# The 50 ms is the promise, not source.every_s: a reader set to pace faster would loosen a bound taken from it
-	assert engine.stats["reads"] <= (fetched[-1] - fetched[0]) / 0.05 + 2
+	# At most a read every 50 ms (every_s), not one per 2 ms of samples, by the times the source asked SpikeGLX. The
+	# 50 ms is the promise, not source.every_s: a reader set to pace faster would loosen a bound taken from it
+	assert engine.stats["reads"] == len(fetched) > 10
+	assert np.diff(fetched).min() >= 0.05 - 1e-9
 	# Only fetches: nothing set, started or stopped
 	calls = json.loads(state.read_text())["calls"]
 	assert set(calls) == {"fetch"}
@@ -481,20 +497,36 @@ def test_no_run_then_a_run(tmp_path, monkeypatch, recording):
 	source.Close()
 
 
-def test_falls_behind_then_skips_ahead(tmp_path, monkeypatch, recording):
+@pytest.mark.parametrize("held_s, gaps", [(1.2, 0), (1.7, 1), (4.6, 2)])
+def test_falls_behind_then_skips_ahead(tmp_path, monkeypatch, recording, held_s, gaps):
+	# The reader held up held_s (this computer busy), on simulated time. Once a read of max_s (0.5 s) leaves it more
+	# than max_lag_s (1 s) behind, it goes on from SpikeGLX's newest samples and counts the ones it skipped: held up
+	# 1.2 s, it catches up; 1.7 s, it skips ahead once. Held up past SpikeGLX's buffer (the stand-in's: 4 s), SpikeGLX
+	# no longer has the samples it asks for: it gets the oldest 0.5 s SpikeGLX still has, then skips to the newest,
+	# so one hold-up makes 2 gaps (dev's ARM CI, 19 December 2026, with the computer's clock)
 	data, geometry, _ = recording
-	state = FakeState(tmp_path, data[:, :8])
-	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
-	source = el.SpikeGLXSource(FAKE_SDK, max_lag_s=0.5)
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8])
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
 	engine = el.Engine(source)
-	assert engine.Start()
-	engine.Step()
-	time.sleep(1.2) # this computer busy: 1.2 s behind
-	t0 = time.monotonic()
-	while time.monotonic() - t0 < 0.5:
-		engine.Step()
-	assert source.skipped > 0.4 * RATE
-	assert source.Lag() is not None and source.Lag() < 0.5
+
+	def ReadFor(seconds):
+		end = clock() + seconds
+		while clock() < end:
+			engine.Step()
+			clock.sleep(0.02)
+	assert engine.Step() > 0
+	first = engine.expected - engine.stats["samples"] # the first read's first sample
+	ReadFor(0.5)
+	assert engine.stats["gaps"] == 0 and source.skipped == 0
+	clock.sleep(held_s)
+	ReadFor(1.0)
+	assert engine.stats["gaps"] == gaps
+	assert (source.skipped > 0) == (gaps > 0) and (source.unavailable > 0) == (held_s > 4.0)
+	# Each sample from the first on was read or skipped, once
+	assert engine.stats["samples"] + source.skipped == engine.expected - first
+	# On SpikeGLX's newest samples again
+	assert source.Lag() is not None and source.Lag() < source.max_lag_s
+	assert source.Count() - engine.expected < RATE * 0.1
 	source.Close()
 
 

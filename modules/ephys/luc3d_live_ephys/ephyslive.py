@@ -260,9 +260,10 @@ class SpikeGLXSource:
 	buffer (js -2; on only if it is turned on in SpikeGLX's IM Setup tab), so Filter skips its high-pass."""
 
 	def __init__(self, sdk_folder, host="127.0.0.1", port=4142, ip=0, filtered=False, max_s=0.5, max_lag_s=1.0,
-		every_s=0.05):
+		every_s=0.05, clock=None):
 		from campy import spikeglx
 		self.sdk = ReadOnly(spikeglx.Sdk(sdk_folder))
+		self.clock = clock or time.monotonic # seconds, for every_s and the lag's check (tests give a simulated one)
 		self.host, self.port, self.ip, self.filtered = host, port, ip, filtered
 		self.max_s, self.max_lag_s = max_s, max_lag_s
 		self.every_s, self.fetched_at = every_s, 0.0 # a read at most every every_s: SpikeGLX answers each one
@@ -327,9 +328,9 @@ class SpikeGLXSource:
 		from ctypes import POINTER, byref, c_int, c_short
 		if self.stream is None and self.Open() is None:
 			return None
-		if time.monotonic() - self.fetched_at < self.every_s:
+		if self.clock() - self.fetched_at < self.every_s:
 			return None
-		self.fetched_at = time.monotonic()
+		self.fetched_at = self.clock()
 		sglx, h, rate = self.sdk, self.conn.h, self.stream.rate
 		if self.next is None: # from 1 at the least: SpikeGLX's fetch says 0 for an error, so not from sample 0
 			self.next = max(1, self.Count() - int(rate * 0.05))
@@ -353,7 +354,7 @@ class SpikeGLXSource:
 			self.unavailable += head - self.next
 		block = np.ctypeslib.as_array(data, shape=(samples * nc,)).reshape(samples, nc).copy()
 		self.next = head + samples
-		now = time.monotonic()
+		now = self.clock()
 		if samples >= int(rate * self.max_s) or now - self.lag_at > 1.0:
 			self.lag_at = now
 			count = self.Count()
