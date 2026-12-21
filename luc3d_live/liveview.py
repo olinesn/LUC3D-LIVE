@@ -195,10 +195,10 @@ audio as it is written, in a section of its own: in Qt's window a strip
 under the cameras, as wide as they are, in OpenCV's at the foot of the panel.
 When the config has an avisoft: section, campy-session starts Avisoft
 RECORDER USGH with the cameras, which writes each microphone's samples into
-<recording>/audio/ch1, ch2, ... (campy/avisoft.py), and starts the viewer
-with --audio, so the section is shown from the start (--no-audio in the
-config's view: args starts it hidden). Without it, the section is hidden
-at first.
+<recording>/audio/ch1, ch2, ... (campy/avisoft.py). With its ring buffer on
+(avisoft.ring: true, below), campy-session starts the viewer with --audio,
+so the section is shown from the start (--no-audio in the config's view:
+args starts it hidden). Otherwise the section is hidden at first.
 For each channel the section shows its level (RMS over the last 0.1 s in
 dBFS, the peak of the last 2 s, CLIP in red after a sample at full scale)
 and a spectrogram of the last --audio-seconds (5) from 20 to 125 kHz
@@ -3800,8 +3800,8 @@ def ParseArgs(argv=None):
 	p.add_argument("--poll-ms", type=float, default=2, help="How often to look for a result.")
 	p.add_argument("--audio", action=argparse.BooleanOptionalAction, default=False, help="Start with the audio section "
 		"shown (u): each microphone's level and spectrogram, from the .wav files Avisoft RECORDER USGH writes into the "
-		"recording's audio folder. campy-session gives it when its config has an avisoft: section; --no-audio after it "
-		"(view: {args: [--no-audio]}) starts with the section hidden.")
+		"recording's audio folder. campy-session gives it when its config's avisoft: section has ring: true; --no-audio "
+		"after it (view: {args: [--no-audio]}) starts with the section hidden.")
 	p.add_argument("--audio-folder", default="", help="The audio section's folder of .wav files (default: "
 		"<recording>/audio, the recording's folder as the cameras' feeds say it).")
 	p.add_argument("--audio-seconds", type=float, default=liveaudio.SECONDS, help="The audio section's spectrogram: "
