@@ -256,7 +256,8 @@ class SpikeGLXSource:
 	"""A probe's AP stream (js 2, ip), read live from SpikeGLX's command server with read-only calls: from where the
 	last read ended, up to max_s at a time, at most every every_s (asked as soon as samples come, a reader would ask
 	about 400 times a second, each costing SpikeGLX some CPU). More than max_lag_s behind (this computer busy), it skips to the newest
-	samples and counts what it skipped, rather than falling further behind. filtered: from SpikeGLX's filtered AP
+	samples and counts what it skipped, rather than falling further behind; so too, in one jump, when SpikeGLX no longer
+	has the samples it asks for (held up longer than SpikeGLX keeps them). filtered: from SpikeGLX's filtered AP
 	buffer (js -2; on only if it is turned on in SpikeGLX's IM Setup tab), so Filter skips its high-pass."""
 
 	def __init__(self, sdk_folder, host="127.0.0.1", port=4142, ip=0, filtered=False, max_s=0.5, max_lag_s=1.0,
@@ -269,7 +270,7 @@ class SpikeGLXSource:
 		self.every_s, self.fetched_at = every_s, 0.0 # a read at most every every_s: SpikeGLX answers each one
 		self.conn, self.stream, self.next = None, None, None
 		self.state, self.skipped, self.lag = "not connected", 0, None
-		self.unavailable = 0 # of those skipped: samples SpikeGLX no longer had (or didn't have yet, as its run starts)
+		self.unavailable = 0 # of those skipped: samples a fetch's answer started after (never SpikeGLX's)
 		self.lag_at = 0.0
 
 	def Connect(self):
@@ -339,17 +340,27 @@ class SpikeGLXSource:
 		head = sglx.c_sglx_fetch(byref(data), byref(nd), h, -2 if self.filtered else 2, self.ip, self.next,
 			int(rate * self.max_s), self.chans, nc, 1)
 		if head == 0:
+			error = self.conn.Error() # before another call sets its own
 			if not self.conn.Running():
 				self.state, self.stream, self.next = "SpikeGLX runs no run", None, None
 				return None
 			count = self.Count()
 			if count < self.next: # a new run: its count starts again
 				self.stream, self.next = None, None
+				return None
+			# SpikeGLX refuses a read that starts before the oldest sample it still has ("FETCH: Too late."): it keeps
+			# a stream's last 8 s (2 s at the least, on a computer short of memory), its filtered AP band's 0.5 s
+			# unless set longer. Asking on from there, the reader would be refused again and again: on from the
+			# newest instead, in one jump, counted as falling behind (how many of them SpikeGLX no longer had, it
+			# doesn't say). Any other refused read while more than max_lag_s behind, the same
+			if "too late" in error.lower() or count - self.next > rate * self.max_lag_s:
+				self.lag_at = self.clock()
+				self.SkipTo(count)
 			return None
 		samples = nd.value // nc
 		if samples == 0:
 			return None
-		if head > self.next: # SpikeGLX no longer had them (or, as its run starts, not yet)
+		if head > self.next: # SpikeGLX's fetch answers from the sample asked for (or fails), but one that didn't: counted
 			self.skipped += head - self.next
 			self.unavailable += head - self.next
 		block = np.ctypeslib.as_array(data, shape=(samples * nc,)).reshape(samples, nc).copy()
@@ -360,11 +371,16 @@ class SpikeGLXSource:
 			count = self.Count()
 			self.lag = (count - self.next) / rate
 			if self.lag > self.max_lag_s: # behind: on from the newest samples
-				jump = count - int(rate * 0.05)
-				self.skipped += jump - self.next
-				self.next = jump
-				self.lag = (count - self.next) / rate
+				self.SkipTo(count)
 		return int(head), block
+
+	def SkipTo(self, count):
+		"""On from SpikeGLX's newest samples (50 ms before its count), each one skipped counted once."""
+		jump = count - int(self.stream.rate * 0.05)
+		if jump > self.next:
+			self.skipped += jump - self.next
+			self.next = jump
+		self.lag = (count - self.next) / self.stream.rate
 
 	def Lag(self):
 		return self.lag

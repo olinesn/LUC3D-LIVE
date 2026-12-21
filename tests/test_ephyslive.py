@@ -497,31 +497,48 @@ def test_no_run_then_a_run(tmp_path, monkeypatch, recording):
 	source.Close()
 
 
-@pytest.mark.parametrize("held_s, gaps", [(1.2, 0), (1.7, 1), (4.6, 2)])
-def test_falls_behind_then_skips_ahead(tmp_path, monkeypatch, recording, held_s, gaps):
+@pytest.mark.parametrize("held_s, filtered, said, gaps, refused", [(1.2, False, None, 0, False),
+	(1.7, False, None, 1, False), (4.6, False, None, 1, True), (0.8, True, None, 1, True),
+	(4.6, False, "FETCH: something else.", 1, True)],
+	ids=["held1.2", "held1.7", "held4.6-too-late", "filtered-held0.8-too-late", "held4.6-other-error"])
+def test_falls_behind_then_skips_ahead(tmp_path, monkeypatch, recording, held_s, filtered, said, gaps, refused):
 	# The reader held up held_s (this computer busy), on simulated time. Once a read of max_s (0.5 s) leaves it more
 	# than max_lag_s (1 s) behind, it goes on from SpikeGLX's newest samples and counts the ones it skipped: held up
-	# 1.2 s, it catches up; 1.7 s, it skips ahead once. Held up past SpikeGLX's buffer (the stand-in's: 4 s), SpikeGLX
-	# no longer has the samples it asks for: it gets the oldest 0.5 s SpikeGLX still has, then skips to the newest,
-	# so one hold-up makes 2 gaps (dev's ARM CI, 19 December 2026, with the computer's clock)
+	# 1.2 s, it catches up; 1.7 s, it skips ahead once. Held up longer than SpikeGLX keeps the samples (the stand-in's
+	# 4 s; the filtered band's 0.5 s), SpikeGLX refuses the read ("FETCH: Too late."), and the reader goes on from the
+	# newest at once: one gap, and none of the old samples read. Asking on from where it was, it was refused again
+	# and again, and read nothing more (the stand-in that gave the oldest it had instead made it read 0.5 s of them,
+	# then skip to the newest: 2 gaps for one hold-up; dev's ARM CI, 19 December 2026, with the computer's clock). A
+	# read refused with another error, more than max_lag_s behind, the same
 	data, geometry, _ = recording
-	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8])
-	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], **({"too_late": said} if said else {}))
+	source = el.SpikeGLXSource(FAKE_SDK, filtered=filtered, clock=clock)
 	engine = el.Engine(source)
+	pieces = [] # (first sample, samples) of each read
 
 	def ReadFor(seconds):
 		end = clock() + seconds
 		while clock() < end:
-			engine.Step()
+			n = engine.Step()
+			if n:
+				pieces.append((engine.expected - n, n))
 			clock.sleep(0.02)
 	assert engine.Step() > 0
 	first = engine.expected - engine.stats["samples"] # the first read's first sample
 	ReadFor(0.5)
 	assert engine.stats["gaps"] == 0 and source.skipped == 0
 	clock.sleep(held_s)
+	stopped, newest, before = engine.expected, source.Count(), len(pieces)
 	ReadFor(1.0)
 	assert engine.stats["gaps"] == gaps
-	assert (source.skipped > 0) == (gaps > 0) and (source.unavailable > 0) == (held_s > 4.0)
+	# Skipped as falling behind: SpikeGLX doesn't say how many of them it no longer had
+	assert (source.skipped > 0) == (gaps > 0) and source.unavailable == 0
+	after = pieces[before:]
+	assert after, "nothing read after the hold-up"
+	if refused: # on from SpikeGLX's newest samples at once: none of the old ones read
+		assert after[0][0] >= newest - int(RATE * 0.1)
+	else: # on from where it was
+		assert after[0][0] == stopped
 	# Each sample from the first on was read or skipped, once
 	assert engine.stats["samples"] + source.skipped == engine.expected - first
 	# On SpikeGLX's newest samples again
