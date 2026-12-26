@@ -382,8 +382,18 @@ MISALIGNED_SETS = 3
 # How often, waiting for the next set, the feeds are looked at for a camera that stopped (Cameras.Watch)
 WATCH_S = 0.01
 REPAIR_S = 0.1 # and at most how often they are paired again from there
+# From this long before the next set is due (the last set's newest frame plus a frame period) till twice as
+# long after, the feeds are looked at without sleeping (time.sleep(0): the CPU and the GIL given up between looks),
+# not every poll: on Windows time.sleep(0.0005) sleeps about 1 ms (1.0 / 1.4 ms at p50 / p99 on the Dell Pro
+# Tower Plus), so a set waited up to that long to be seen (Cameras.Pause; --spin-ms). On by default on Windows
+# only: elsewhere the sleep is closer to what is asked, and neither the gain nor the CPU it takes was measured
+SPIN_S = 0.0015
 EVENTS_KEPT = 1000 # the summary's feed events: the first ones (a free-running camera could make many)
 SAID_MOST = 20 # offset changes said on the console; the rest only in the summary
+
+
+def SpinDefault(windows=os.name == "nt"):
+	return SPIN_S if windows else 0.0
 
 
 class FrameSet(list):
@@ -411,9 +421,14 @@ class Cameras:
 	frames again: tracking goes on with the others meanwhile.
 	"""
 
-	def __init__(self, names, poll=0.0005, say=None):
+	def __init__(self, names, poll=0.0005, say=None, spin=None, clock=None, sleep=None):
 		self.names = list(names)
 		self.poll = poll
+		self.spin = SpinDefault() if spin is None else spin # s: looked at without sleeping from this long before the next set is due (Pause)
+		self.clock = clock or hostclock.HostNs # the frames' host times' clock (ns)
+		self.sleep = sleep or time.sleep
+		self.period = None # ns between sets, from the frame rate (Attach); None: not known, no looking without sleep
+		self.due = None # host ns when the next set's newest frame should come: the last set's newest + period
 		self.say = say or Say
 		self.readers = [None] * len(self.names)
 		self.buffer = None # the out array of the last NextSet: a camera left out has its frame zeroed there
@@ -496,6 +511,7 @@ class Cameras:
 		rate = self.readers[0].Info("frameRate")
 		if rate and rate > 0:
 			self.halfFrame = 0.5e9 / rate
+			self.period = 1e9 / rate
 			self.stallFrames = max(3, int(round(rate * 0.5)))
 		now = time.monotonic()
 		self.seen = [r.Latest() for r in self.readers]
@@ -580,6 +596,7 @@ class Cameras:
 						skipped = n - self.last - 1 + self.passed if self.returned else 0
 						self.last, self.passed, self.returned = n, 0, True
 						self.Check(frames)
+						self.Due(frames)
 						return frames, skipped
 				# None whole (all replaced as they were copied): look again at the next frame, and count these as
 				# skipped with the next set read. Before, they were never counted
@@ -594,7 +611,23 @@ class Cameras:
 				checked = now
 				if stop() or self.Ended():
 					return None
-			time.sleep(self.poll)
+			self.sleep(self.Pause())
+
+	def Due(self, frames):
+		# When the next set's newest frame should come: this set's newest plus a frame period
+		hosts = [f.hostTime for f in frames if f is not None and f.hostTime > 0]
+		self.due = max(hosts) + self.period if self.period and hosts else None
+
+	def Pause(self):
+		# How long to sleep before looking at the feeds again: 0 (only give up the CPU and the GIL) from SPIN_S
+		# before the next set is due till 2 x SPIN_S after (its frames are copied into shared memory about 0.5 ms
+		# after they come, and come up to about 0.6 ms apart at p99); the poll otherwise, and once the set is
+		# later than that (a pause of the trigger, a camera that stopped)
+		if self.spin > 0 and self.due is not None:
+			early = (self.due - self.clock()) / 1e9
+			if -2 * self.spin <= early <= self.spin:
+				return 0
+		return self.poll
 
 	def Check(self, frames):
 		# After each set (about a microsecond): MISALIGNED_SETS sets in a row whose host times are more than half
@@ -3340,7 +3373,7 @@ def Run(args):
 		# came, they held up its first sets (the Jetson AGX Orin's replay check: 1-3 sets skipped)
 		from campy import pose3d
 		pose3d.StartFast()
-	cameras = Cameras(names, poll=args.poll_ms / 1e3)
+	cameras = Cameras(names, poll=args.poll_ms / 1e3, spin=args.spin_ms / 1e3)
 	log = worker = clock = session = moved = None
 	frozen = False # SetAsideGarbage froze the start-up objects: given back at the end (Run may run in a test's process)
 	# What campy-live-session.json says of the models, campy and the computer,
@@ -4081,6 +4114,10 @@ def Parser():
 		"that started campy-live, before campy-acquire) ends first. Once the feed is there, campy-live tracks on to its "
 		"end whatever that program does.")
 	p.add_argument("--poll-ms", type=float, default=0.5, help="How often to look for a new set.")
+	p.add_argument("--spin-ms", type=float, default=SpinDefault() * 1e3, help="From this long before the next set is due "
+		"(the last set's newest frame plus a frame period) till twice as long after, look for it without sleeping "
+		"(the CPU and the other threads get each moment between looks): on Windows a 0.5 ms sleep takes about 1 ms, "
+		"which a set waited to be seen. 0: always sleep --poll-ms. Default: 1.5 on Windows, 0 elsewhere.")
 	p.add_argument("--report-sec", type=float, default=10, help="Say how it goes this often; 0: only at the end.")
 	p.add_argument("--nice", type=int, default=0, help="Lower this program's CPU priority by this much (POSIX).")
 	p.add_argument("--cpus", default="auto", help="The CPUs campy-live runs on: auto (on a CPU with performance and \
