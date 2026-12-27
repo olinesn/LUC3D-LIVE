@@ -585,14 +585,18 @@ class StandInPico:
 			self.session.WriteStatus()
 
 
-def CameraRun(tmp_path, monkeypatch, recording, bouts, writes, until_s, hold=None, too_late=None):
+def CameraRun(tmp_path, monkeypatch, recording, bouts, writes, until_s, hold=None, too_late=None, in_read=False,
+	filter_x=0.0):
 	"""The live reader with CameraFrames, on simulated time: the stand-in SpikeGLX's OneBox carries camera pulses at
 	60 a second in bouts ([start s from the run's start, pulses], ...), and a StandInPico writes its status at the
 	run's times in writes. Reading starts 1.5 s into the run and goes on to until_s. hold: (s, seconds): once the run
 	is s old, the reader is held up that long between two reads (this computer busy), while the Pico writes on.
 	Returns the spikes found (their samples and frames), every camera pulse the reader found (its OneBox sample) with
 	the frame it gave the view then and the one it has for it at the end, the CameraFrames, and its status after each
-	read ([run s, status]). too_late: the stand-in SpikeGLX's error for a read older than it keeps (default its own)."""
+	read ([run s, status], with ahead_s: how far the OneBox has been read past where the probe's next read starts).
+	too_late: the stand-in SpikeGLX's error for a read older than it keeps (default its own). filter_x: the filter and
+	spike finder, between the probe's read and the OneBox's, take this many times as long as the samples they are given.
+	in_read: held up there, not between two reads."""
 	data, geometry, truth = recording
 	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :32], run_s=1.5,
 		camera={"fps": FPS, "bit": 2, "bouts": bouts}, **({"too_late": too_late} if too_late else {}))
@@ -602,6 +606,17 @@ def CameraRun(tmp_path, monkeypatch, recording, bouts, writes, until_s, hold=Non
 	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=pico.path)
 	engine = el.Engine(source, frames=frames)
 	found, ticks, statuses = [], [], []
+	Update = frames.Update
+
+	def AfterFilter(first, n):
+		nonlocal hold
+		clock.sleep(filter_x * n / RATE)
+		if in_read and hold is not None and clock() - t_run >= hold[0]:
+			clock.sleep(hold[1])
+			hold = None
+		pico.At(clock() - t_run)
+		return Update(first, n)
+	frames.Update = AfterFilter
 	assert engine.Start()
 	add = engine.live.Add
 
@@ -612,8 +627,8 @@ def CameraRun(tmp_path, monkeypatch, recording, bouts, writes, until_s, hold=Non
 	engine.live.Add = Add
 	while clock() - t_run < until_s:
 		engine.Step()
-		statuses.append((clock() - t_run, frames.Status()))
-		if hold is not None and clock() - t_run >= hold[0]:
+		statuses.append((clock() - t_run, dict(frames.Status(), ahead_s=frames.next / OBX_RATE - source.next / RATE)))
+		if hold is not None and not in_read and clock() - t_run >= hold[0]:
 			clock.sleep(hold[1]) # held up between this read and the next
 			hold = None
 		else:
@@ -725,6 +740,63 @@ def test_a_held_up_reader_never_gives_a_bout_another_bout_s_frames(tmp_path, mon
 		r = (rises / OBX_RATE >= 5.5) & (rises / OBX_RATE < 6.5)
 		assert r.sum() == 60 and (given[r][:5] == -1).all() and (final[r] == TrueFrames(bouts, rises[r])[0]).all()
 		assert any(status["waiting"] and not status["known"] for t, status in statuses if 5.5 < t < 6.0)
+
+
+@pytest.mark.parametrize("hold, in_read", [((8.0, 1.4), False), ((8.0, 1.1), True), ((8.0, 2.5), True),
+	((6.3, 1.1), True)], ids=["before-the-probe-s-read", "between-the-reads", "between-the-reads-probe-skips",
+	"between-the-reads-as-a-bout-starts"])
+def test_a_stall_spikeglx_still_has_the_samples_for_keeps_the_bout_s_frames(tmp_path, monkeypatch, recording, hold,
+	in_read):
+	# Held up for less than SpikeGLX keeps samples, in bout 2 (300 pulses) or as it starts: the reader catches up, the
+	# OneBox to its newest sample in one read, the probe 0.5 s at a time. So the OneBox has then been read over 1 s past
+	# the probe's next read, which was taken for a new SpikeGLX run: the OneBox was read again from there, its pulses of
+	# about a second counted twice and the rest of the bout (all of it, held up as it started) left unnumbered. The
+	# filter and spike finder take a third of the samples' own time, as measured (docs/live-ephys.md: 31% of a core)
+	bouts, writes = [[0.5, 210], [6.5, 300], [15.5, 120]], [[4.7, 210], [12.3, 300]]
+	sample, frame, rises, given, final, frames, statuses = CameraRun(tmp_path, monkeypatch, recording, bouts, writes,
+		18.0, hold, in_read=in_read, filter_x=0.33)
+	assert max(status["ahead_s"] for _, status in statuses) > 1 # the case this test is for
+	numbers = final[rises / OBX_RATE >= 6.5]
+	assert np.array_equal(numbers, 210 + np.arange(420)), "{} pulses counted for 420, {} step back in time, {} " \
+		"unnumbered".format(len(numbers), (np.diff(rises) <= 0).sum(), (numbers == -1).sum())
+	CheckFrames(bouts, sample, frame, rises, given, final, numbered=[(6.5, 11.5), (15.5, 17.5)],
+		unnumbered=[(1.5, 3.98), (4.1, 6.4), (11.6, 15.4)])
+	assert frames.Status()["skipped_s"] == 0 # SpikeGLX still had every OneBox sample
+
+
+def test_a_new_spikeglx_run_starts_the_camera_count_again(tmp_path, monkeypatch, recording):
+	# SpikeGLX's run is stopped after bout 2, and a new one started, its samples counted from 0 again: far below where
+	# the last run's OneBox had been read to. Engine.Start starts CameraFrames again for it (Update no longer guesses a
+	# new run from the samples' numbers), so its bout, 3 s in, is found at its own samples and numbered from the Pico's
+	# count, and nothing of the last run's is left
+	clock, path = SimulatedSpikeGLX(tmp_path, monkeypatch, recording[0][:, :8], run_s=1.5,
+		camera={"fps": FPS, "bit": 2, "bouts": BOUTS[:2]})
+	start = clock() - 1.5
+	pico = StandInPico(tmp_path, WRITES)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=pico.path)
+	engine = el.Engine(source, frames=frames)
+
+	def ReadUntil(s): # s from the first run's start
+		while clock() - start < s:
+			engine.Step()
+			clock.sleep(0.02)
+			pico.At(clock() - start)
+
+	def SpikeGLX(**changes):
+		path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
+	ReadUntil(9.0)
+	assert frames.frames[-60:].tolist() == list(range(210, 270)) # bout 2
+	last_run = frames.next
+	SpikeGLX(running=False)
+	ReadUntil(10.0)
+	assert engine.stream is None and source.state == "SpikeGLX runs no run"
+	SpikeGLX(running=True, t_run=clock(), camera={"fps": FPS, "bit": 2, "bouts": [[3.0, 60]]})
+	ReadUntil(15.0)
+	source.Close()
+	assert frames.next < last_run # read in the new run's own samples
+	rises = np.ceil((3.0 + np.arange(60) / FPS) * OBX_RATE).astype(np.int64)
+	assert np.array_equal(frames.rises, rises) and np.array_equal(frames.frames, 270 + np.arange(60))
 
 
 @pytest.mark.parametrize("bouts, writes, hold, said, numbered, unnumbered", [

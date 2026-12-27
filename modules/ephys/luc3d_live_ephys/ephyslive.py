@@ -524,7 +524,10 @@ class CameraFrames:
 		if at == 0:
 			return none
 		self.anchor = (int(probe_first), int(at))
-		if self.next is None or self.next > at + self.rate: # the start, or a new run
+		# The start, or a new run (Engine.Start resets this for one). Never guessed from the samples' numbers: a reader
+		# catching up from a stall has read the OneBox over 1 s past this piece too. Read again from here, that second's
+		# pulses were counted twice, and the rest of the bout had no frame numbers
+		if self.next is None:
 			self.next = max(1, int(at))
 			self.watched, self.last_rise, self.level = self.next, None, 0
 			self.base, self.waiting, self.reads, self.polled = None, False, [], None
