@@ -3595,7 +3595,7 @@ def Run(args):
 			if args.gui == "qt":
 				Say("--gui qt, but Qt cannot be loaded here: {}.".format(e))
 				return 1
-			Say("No Qt here ({}): the window is OpenCV's (pip install PyQt5 for Qt's).".format(e))
+			Say("No Qt here ({}): the window is OpenCV's (pip install \"PyQt5!=5.15.12\" for Qt's).".format(e))
 		else:
 			return liveviewqt.Run(args)
 	return RunOpenCV(args, window)
