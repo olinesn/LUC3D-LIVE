@@ -456,6 +456,7 @@ while n < 3_000_000:
 	n += len(data)
 	s.sendall(data)
 sys.stderr.write("asked for " + sys.argv[-1])
+sys.stderr.flush() # _exit writes nothing out
 os._exit(7)
 """
 
