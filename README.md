@@ -26,7 +26,7 @@ come in (`campy-ephys`).
 
 LUC3D-LIVE is a platform: each kind of live work is a **module**, a program of its own in an environment of its own
 (CUDA and sleap-nn for poses, SpikeGLX's for ephys), and one crashing stops nothing else. They talk only through
-shared-memory rings: campy's cameras in, each module's results out. One repository, four packages:
+shared-memory rings: campy's cameras in, each module's results out. One repository, five packages:
 
 | Folder | Package | What it is |
 |---|---|---|
@@ -34,6 +34,7 @@ shared-memory rings: campy's cameras in, each module's results out. One reposito
 | `.` | `luc3d-live` (`luc3d_live`) | **The core**: the supervisor (`luc3d-live run`), the modules' registry, the live view, alerts, the frames to label next |
 | `modules/pose` | `luc3d-live-pose` (`luc3d_live_pose`) | **Pose**: campy-live, SLEAP poses in 2D and 3D |
 | `modules/ephys` | `luc3d-live-ephys` (`luc3d_live_ephys`) | **Ephys**: campy-ephys, a Neuropixels probe from SpikeGLX, with a live sorter |
+| `modules/remote` | `luc3d-live-remote` (`luc3d_live_remote`) | **Remote**: campy-live on a GPU in another computer (a cluster node), its rows published on the rig, with the rig's own GPU as the fallback |
 
 `modules/usv` (DAS and Vocalocator) and `modules/photometry` are next: their READMEs say what they will read and
 publish. A module says what it is through an entry point in the `luc3d_live.modules` group
@@ -49,6 +50,7 @@ supervisor starts it.
 | `campy-live-flag` | core | After a recording, picks the moments campy-live probably got wrong, to label next |
 | `campy-watch` | core | Watches the cameras and the tracking, and sends alerts when they go wrong |
 | `campy-ephys` | ephys | Live ephys from SpikeGLX: the signal, threshold spikes, and a sorter trained on a Kilosort 4 sort |
+| `luc3d-live-remote` | remote | `rig` and `gpu`: campy-live on another computer's GPU, through an SSH tunnel; `replay`: recorded videos into camera rings at their frame rate |
 | `luc3d-live` | core | `modules` (what's installed here), `check`, `register` (once per environment), `run` (the supervisor) |
 
 The commands keep the names they had in campy, so rig profiles, launchers and the campy-session panel work
@@ -66,6 +68,7 @@ pip install -e ./LUC3D-LIVE/packages/feeds
 pip install -e ./campy
 pip install -e ./LUC3D-LIVE -e ./LUC3D-LIVE/modules/pose      # the inference environment
 pip install -e ./LUC3D-LIVE/modules/ephys                      # where campy-ephys runs
+pip install -e ./LUC3D-LIVE/modules/remote                     # campy-live on another computer's GPU: both computers
 luc3d-live register                                            # once in each environment with modules
 ```
 
@@ -100,7 +103,7 @@ pip install pytest pytest-xdist hypothesis==6.170.24 sleap-io numba
 python -m pytest -n 4 tests
 ```
 
-The tests cover all four packages, so install all four.
+The tests cover all five packages, so install all five.
 
 The code moved here from campy with its history (`git log` goes back to campy-live's
 first commit). Pull request numbers in older commit messages are campy's
