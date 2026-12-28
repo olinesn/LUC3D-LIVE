@@ -439,6 +439,53 @@ def RelayCommand(port):
 		sys.executable, port)
 
 
+STAND_IN_SSH = """
+import os, socket, sys
+if os.name == "nt": # ssh there reads its input as the socket it is
+	import msvcrt
+	s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0, fileno=msvcrt.get_osfhandle(0))
+	nodelay = s.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+else:
+	s, nodelay = socket.socket(fileno=0), 1
+s.sendall(b"nodelay" if nodelay else b"delayed")
+n = 0
+while n < 3_000_000:
+	data = s.recv(1 << 16)
+	if not data:
+		break
+	n += len(data)
+	s.sendall(data)
+sys.stderr.write("asked for " + sys.argv[-1])
+os._exit(7)
+"""
+
+
+def test_ssh_gets_a_socket_on_every_system(tmp_path, monkeypatch):
+	"""tunnel.Session hands ssh one end of a socket pair as its input and output (on Windows a socket isn't a file
+	descriptor, and starting ssh failed there), bytes pass whole both ways at once, and its end closes the link."""
+	from luc3d_live_remote import tunnel
+	monkeypatch.setattr(tunnel, "SSH", [sys.executable, "-c", STAND_IN_SSH], raising=False)
+	s = tunnel.Session("someone@rig", log=str(tmp_path / "ssh.log"))
+	try:
+		s.sock.settimeout(20)
+		payload = os.urandom(3_000_000)
+		threading.Thread(target=s.sock.sendall, args=(payload,), daemon=True).start()
+		got = b""
+		while len(got) < 7 + len(payload):
+			data = s.sock.recv(1 << 20)
+			assert data, (len(got), s.Why())
+			got += data
+		assert got[:7] == b"nodelay" and got[7:] == payload
+		assert s.proc.wait(20) == 7
+		try:
+			assert s.sock.recv(1) == b""
+		except ConnectionResetError: # Windows
+			pass
+		assert s.Why() == "asked for someone@rig"
+	finally:
+		s.Close()
+
+
 def test_through_ssh_relay(tmp_path, monkeypatch):
 	"""The GPU side reaches the rig side through ssh, the rig's sshd running the relay as the key's forced command:
 	rows come back as through TCP. The same key opens no forward either way and runs no command of its own."""

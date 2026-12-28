@@ -139,6 +139,63 @@ def test_replay_stamps_frames_read_from_a_npy(tmp_path):
 	assert np.load(p)[1, 0, 0] == 50 # the file itself unchanged
 
 
+def test_a_replay_follows_anothers_clock():
+	"""25 minutes on simulated clocks 18 ms apart and 3 ppm fast (two real units' drift): frame k plays at the same
+	moment on both. By its own clock the second would end 4.5 ms off."""
+	from luc3d_live_remote import replay
+	true = [0] # ns
+	drift = lambda t: t + 18_000_000 + t * 3 // 1_000_000 # noqa: E731
+	lead = replay.Lead(now=lambda: true[0] + 5_000_000_000)
+	follow = replay.Follow(now=lambda: drift(true[0]))
+	rng = np.random.default_rng(0)
+	def Ask(): # each way 0.1 ms, and up to 0.4 ms more in a queue
+		ask = follow.Ask()
+		true[0] += 100_000 + int(rng.uniform(0, 400_000))
+		answer = lead.Answer(ask)
+		true[0] += 100_000 + int(rng.uniform(0, 400_000))
+		follow.Got(answer)
+		true[0] += 100_000_000
+	for _ in range(20):
+		Ask()
+	assert not follow.ready.is_set() # the leader hasn't set the start
+	lead.start = lead.now() + 2_000_000_000
+	Ask()
+	assert follow.ready.is_set() and follow.start == lead.start
+	worst = 0
+	while true[0] < 25 * 60 * 1_000_000_000:
+		Ask()
+		worst = max(worst, abs(follow.Here(lead.now()) - drift(true[0])))
+	assert worst < 250_000, worst / 1e6
+
+
+def test_two_replays_start_together(tmp_path, monkeypatch):
+	"""replay --lead and --follow, over UDP on loopback: the follower, there first and with another start of its own,
+	plays frame k when the leader does. A follower with no leader gives up."""
+	from luc3d_live_remote import replay
+	np.save(tmp_path / "c.npy", np.full((3,) + SHAPE[:2], 50, np.uint8))
+	at = {}
+	write = livefeed.RingWriter.Write
+	def Write(self, img, frame, host, stamp):
+		at.setdefault(threading.current_thread().name, {})[frame] = host
+		return write(self, img, frame, host, stamp)
+	monkeypatch.setattr(livefeed.RingWriter, "Write", Write)
+	where, tag = "127.0.0.1:{}".format(FreePort()), "w{}".format(os.getpid() % 10000)
+	args = ["--videos", str(tmp_path / "c.npy"), "--seconds", "1", "--wait-sec", "20"]
+	runs = [threading.Thread(target=replay.Main, name=name, args=(args + more,), daemon=True) for name, more in (
+		("follow", ["--follow", where, "--feed", tag + "f", "--start-delay", "0"]),
+		("lead", ["--lead", where, "--feed", tag + "l", "--start-delay", "1.5"]))]
+	for t in runs:
+		t.start()
+		time.sleep(0.3)
+	for t in runs:
+		t.join(30)
+	assert sorted(at["lead"]) == sorted(at["follow"]) == list(range(1, 61))
+	apart = [abs(at["lead"][k] - at["follow"][k]) / 1e6 for k in at["lead"]]
+	assert np.median(apart) < 5, apart # a busy computer writes some late
+	with pytest.raises(SystemExit):
+		replay.Main(args[:4] + ["--wait-sec", "0.3", "--follow", where, "--feed", tag + "n"])
+
+
 @pytest.mark.alone # timed
 def test_gst_path_chooses_the_jetson_encode_path():
 	"""--gst-path: nv12 (the default) gives the encoder each gray frame as NV12, with no campy chain; campy gives

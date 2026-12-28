@@ -122,8 +122,10 @@ luc3d-live-remote gpu --unit tcp:unit1:47400#2 --unit tcp:unit2:47400#2 --unit s
 ```
 
 To check a setup end to end, `replay --stamp` writes each frame's number into its top-left corner and
-`gpu --check-stamps` reads it back after decoding; `replay --start-at <unix time>` starts the replays on several units
-together.
+`gpu --check-stamps` reads it back after decoding. To play on several units as one trigger would, one replay leads
+(`replay --lead <this unit's address>:47401`) and the others follow it (`replay --follow <that address>:47401`): they
+start together and keep to its clock (UDP). `--start-at <unix time>` only starts them together, and only as well as the
+computers' own clocks agree.
 
 ## When the link fails
 
