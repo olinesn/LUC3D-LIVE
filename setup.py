@@ -13,7 +13,7 @@ setup(
 	python_requires=">=3.12",
 	install_requires=[
 		# The contract: the rings campy, the core and every module talk through
-		"luc3d-live-feeds",
+		"luc3d-live-feeds>=1.1", # livefeed.Triggered (campy-watch)
 		# campy (github.com/olinesn/campy) for the view's 3D and cage pieces (pose3d, cagegrid, bookmarks) and the
 		# alerts (notify). Install campy first, from its repository (README.md): the "campy" on PyPI is another
 		# package, older than 2.9, and pip won't take it in its place
