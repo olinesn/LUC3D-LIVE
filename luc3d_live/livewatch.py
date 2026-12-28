@@ -18,7 +18,9 @@ campy-live-view reads, read-only, with campy-live-view's own checks
   lost, gaps, late its frames lost (its timestamps skipped them), missing
                    from its feed, or here late, in each of the last
                    COUNTS_HOLD_S (30 s): a warning
-  slow             below the fastest camera's frame rate for COUNTS_HOLD_S
+  slow             below the fastest camera's frame rate for COUNTS_HOLD_S: a
+                   camera that isn't triggered (free-running, a RatCam).
+                   campy-acquire's watch says it of triggered cameras
   tracking         good 3D for fewer animals than campy-live's --animals, for
                    COLLAPSE_SHARE (70 %) of the last COLLAPSE_S (3 min): a
                    warning
@@ -86,6 +88,7 @@ class LiveWatch:
 		self.notifier, self.clock, self.say = notifier, clock, say
 		self.rig = None
 		self.tracking = None
+		self.triggered = set() # the triggered cameras' names, two or more: campy-acquire's watch says when one is slow
 		self.since = {} # key: when its problem began (as livehealth says it), while it does
 		self.raised = set()
 		self.collapse = collections.deque() # (t, fewer animals than wanted)
@@ -117,6 +120,8 @@ class LiveWatch:
 					kind = Kind(tag)
 					if kind in ("noframes", "camera lost"):
 						continue # campy-acquire's watch says it (a camera gone: critical)
+					if kind == "slow" and camera.name in self.triggered:
+						continue # campy-acquire's watch says it, against the other triggered cameras (watch.CheckSlow)
 					key = "live/{}/{}".format(camera.name, kind)
 					seen.add(key)
 					if kind == "offset": # campy-live pairs that camera's frames by host time instead
@@ -231,6 +236,8 @@ def Run(args, notifier=None, say=print):
 				if readers is not None:
 					w.rig = livehealth.Rig([r.cameraName or r.name for r in readers], readers[0].Info("frameRate"),
 						readers[0].slots)
+					triggered = {r.cameraName or r.name for r in readers if livefeed.Triggered(r)}
+					w.triggered = triggered if len(triggered) >= 2 else set() # (one has none to be slower than)
 					folder = RecordingFolder(readers)
 					if folder:
 						notifier.SetLog(os.path.join(folder, "alerts-live.log"))

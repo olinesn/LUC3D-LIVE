@@ -701,6 +701,9 @@ class Feed:
 		self.folder = os.path.abspath(os.path.join(str(folder), str(self.cameraName))) if folder else None
 		# What the camera sends (pixelFormatInput), said in the description too: campy-live-view demosaics Bayer frames
 		self.pixelFormat = str(cam_params.get("pixelFormatInput", "") or "")
+		# Whether it takes a frame at each trigger pulse (as unicam.Triggered): campy-acquire's recording watch says
+		# when such a camera is slow, so campy-watch does not
+		self.triggered = str(cam_params.get("cameraTrigger", "None")) != "None" and cam_params.get("cameraMake") != "ratcam"
 		self.say = say
 		self.writer = None
 
@@ -715,10 +718,13 @@ class Feed:
 	def Description(self):
 		# The ring's: the camera's folder, and the processes that record it (this camera process, and campy-acquire's
 		# main one, its parent), for campy-live and campy-live-view to put on the efficiency cores (campy/cpus.py);
-		# and the camera's pixel format (pixelFormatInput: gray, bayer_rggb8, rgb24...), for campy-live-view's colours
+		# and the camera's pixel format (pixelFormatInput: gray, bayer_rggb8, rgb24...), for campy-live-view's colours;
+		# and whether it is triggered, for campy-watch
 		description = {"kind": CAMERA_KIND, "pid": os.getpid(), "parent_pid": os.getppid()}
 		if self.pixelFormat:
 			description["pixelFormat"] = self.pixelFormat
+		if self.triggered:
+			description["triggered"] = True
 		if self.folder and len(self.folder.encode("utf-8")) < DESCRIPTION_BYTES - 200:
 			description["folder"] = self.folder # a path of over 3 kB: said nowhere rather than cut
 		return strictjson.dumps(description)
@@ -773,6 +779,18 @@ def PixelFormat(reader):
 		return str(strictjson.loads(reader.Description() or "{}").get("pixelFormat") or "")
 	except (ValueError, AttributeError, TypeError):
 		return ""
+
+
+def Triggered(reader):
+	"""
+	Whether the camera takes a frame at each trigger pulse, as its feed's
+	description says (Feed.Description). False from a campy from before it
+	said it.
+	"""
+	try:
+		return bool(strictjson.loads(reader.Description() or "{}").get("triggered"))
+	except (ValueError, AttributeError, TypeError):
+		return False
 
 
 def RecordingFolder(readers):

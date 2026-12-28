@@ -62,6 +62,28 @@ OFFSET_S = 2.0 # the host-time offsets: of the frames of the last this many seco
 KEEP = 512 # each camera's newest frames kept (17 s at 30 fps)
 GOOD_PX, BAD_PX = 10.0, 20.0 # a reprojection error within GOOD_PX is good; above BAD_PX (--bad-px) bad
 DIM_S = 0.5 # an identity is drawn dimmed while its error's median over this many seconds is above --bad-px
+SLOW_SHARE, SLOW_FPS = 0.03, 0.5 # a camera is slower than another by more than this share, and this many frames/s
+
+
+def Slower(fps, than):
+	"""
+	Whether a camera at fps is slower than one at `than` frames a second: by 3 % and half a frame a second.
+	campy-live-view's rule, and campy-acquire's recording watch's (campy/watch.py).
+	"""
+	return fps < (1 - SLOW_SHARE) * than and than - fps > SLOW_FPS
+
+
+def TriggerRate(rates, frameRate):
+	"""
+	The rate one trigger ran its cameras at, from each camera's own (frames a second), or None: the fastest that
+	another camera ran at too, or that is no faster than the rate set (frameRate). One camera alone above both (its
+	trigger mode didn't take, say, and it free-runs) is left out: next to it, every camera that keeps up looks slow.
+	"""
+	rates = sorted((r for r in rates if r and r > 0), reverse=True)
+	for i, fastest in enumerate(rates):
+		if not Slower(frameRate, fastest) or (i + 1 < len(rates) and not Slower(rates[i + 1], fastest)):
+			return fastest
+	return None
 
 
 def Duration(seconds):
@@ -299,7 +321,7 @@ class Rig:
 				s.paused_s = quiet
 			elif quiet is not None and quiet > quiet_min:
 				s.problems.append(("NO FRAMES", "{}: no frame for {:.1f} s".format(feed.name, quiet)))
-			elif fps is not None and fastest and fps < 0.97 * fastest and fastest - fps > 0.5:
+			elif fps is not None and fastest and Slower(fps, fastest):
 				s.problems.append(("{:.1f} FPS".format(fps), "{}: {:.1f} frames/s, behind the fastest camera's {:.1f}"
 					.format(feed.name, fps, fastest)))
 			if offset is not None and abs(offset) >= 0.5 * period * 1e3:

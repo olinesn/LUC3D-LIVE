@@ -23,7 +23,9 @@ run in an older environment of its own (Kilosort's, SpikeGLX's).
 """
 
 __version__ = "1.1.0"
-CONTRACT_VERSION = (1, 1) # 1.1: livefeed.RingReader.Region (campy-rules' light conditions)
+# 1.1: livefeed.RingReader.Region (campy-rules' light conditions); a feed's description says whether its camera is
+# triggered (livefeed.Triggered), and livehealth.Slower and TriggerRate (the slow-camera checks of campy and campy-watch)
+CONTRACT_VERSION = (1, 1)
 
 
 def Compatible(other):

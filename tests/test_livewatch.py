@@ -364,3 +364,69 @@ def test_ctrl_c_at_any_instruction_of_campy_watch_stops_it(monkeypatch, python_c
 		assert any(t.startswith("campy-watch: watching") for t in said), said
 		assert not lost, "a Ctrl-C was lost (trial {})".format(trial)
 		assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_a_triggered_camera_that_is_slow_is_campy_acquires_to_say(monkeypatch):
+	# campy-acquire's recording watch compares the triggered cameras itself: a second alert would say the same thing. A
+	# camera that isn't triggered is said here, as before
+	w, clock, channel, said = Make()
+	w.triggered = {"Camera0", "Camera1"}
+	w.rig = Cameras(("Camera1", "27.1 FPS", "Camera1: 27.1 frames/s, behind the fastest camera's 40.0"),
+		("Camera2", "20.0 FPS", "Camera2: 20.0 frames/s, behind the fastest camera's 40.0"))
+	Run(w, clock, livewatch.COUNTS_HOLD_S + 2)
+	assert Texts(channel) == ["Camera2: 20.0 frames/s, behind the fastest camera's 40.0"]
+
+
+# Found missing by mutation testing (27 December 2026)
+
+def test_a_triggered_cameras_other_problems_are_still_said(monkeypatch):
+	w, clock, channel, said = Make()
+	w.triggered = {"Camera0", "Camera1"}
+	lost = "Camera1: the camera lost 4 frames in the last 10 s (its timestamps skipped them)"
+	w.rig = Cameras(("Camera1", "LOST 4", lost), ("Camera1", "27.1 FPS", "Camera1: 27.1 frames/s, behind"))
+	Run(w, clock, livewatch.COUNTS_HOLD_S + 2)
+	assert Texts(channel) == [lost]
+
+
+@pytest.mark.parametrize("triggered", [1, 2])
+def test_who_says_a_triggered_camera_is_slow(monkeypatch, triggered):
+	# From the feeds themselves, as campy-watch attaches to them: with one triggered camera beside free-running ones,
+	# campy-acquire has none to compare it with, so campy-watch still says it
+	import numpy as np
+	from luc3d_feeds import livefeed
+	from test_livefeed import name
+	monkeypatch.setattr(livewatch, "ATTACH_S", 0.0)
+	made = []
+
+	class Kept(livewatch.LiveWatch):
+		def __init__(self, *args, **kwargs):
+			super().__init__(*args, **kwargs)
+			made.append(self)
+	monkeypatch.setattr(livewatch, "LiveWatch", Kept)
+	prefix, clock, channel = name(), Clock(), Capture()
+	writers = []
+	for c in range(3):
+		feed = livefeed.Feed(dict(liveFeed=True, cameraName="Camera{}".format(c), n_cam=c, liveFeedName=prefix,
+			cameraMake="flir", cameraTrigger="Line3" if c < triggered else "None"))
+		writers.append(livefeed.RingWriter(livefeed.RingName(prefix, c), (8, 8), np.uint8, frameRate=40.0,
+			cameraName="Camera{}".format(c), description=feed.Description()))
+		writers[-1].Write(np.zeros((8, 8), np.uint8), 1, 1000)
+
+	def Say(text):
+		if text.startswith("campy-watch: watching"):
+			for w in writers:
+				w.Close() # the recording ends: Run returns
+	try:
+		livewatch.Run(types.SimpleNamespace(name=prefix, cameras=3, rings="", stop_file=None, launcher_pid=0, bad_px=20.0,
+			source="campy-watch"), notify.Notifier("Test rig", channels=[channel], clock=clock, background=False,
+			say=lambda t: None), Say)
+	finally:
+		for w in writers:
+			w.Close()
+	(w,) = made
+	slow = "Camera0: 27.1 frames/s, behind the fastest camera's 40.0"
+	w.rig = Cameras(("Camera0", "27.1 FPS", slow))
+	for t in range(int(livewatch.COUNTS_HOLD_S) + 2):
+		clock.now += 1
+		w.Check(clock.now)
+	assert Texts(channel) == ([slow] if triggered == 1 else [])
