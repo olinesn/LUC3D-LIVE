@@ -13,13 +13,28 @@ C:\\ProgramData\\ssh\\administrators_authorized_keys):
 The ssh process's stdin and stdout are one end of a socket pair, and the GPU side reads and writes the other as it
 would a TCP connection. ServerAliveInterval 1 s, 3 missed = down (about 3 s); gpu.py's connect loop then runs a new
 ssh.
+
+On Windows too. Its ssh must be given a socket, not a pipe: with an open pipe as its input it passes nothing on until
+the pipe has something to read (OpenSSH_for_Windows 9.5). There a socket pair is two TCP sockets on 127.0.0.1, so both
+ends are set to send at once: Nagle's wait would hold up ssh's writes.
 """
 
-import socket, subprocess
+import os, socket, subprocess
+
+SSH = ["ssh"] # the command; the tests put a stand-in here
 
 SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=3",
 	"-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "-o", "IPQoS=lowdelay throughput",
 	"-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no"]
+
+
+def Descriptor(sock):
+	"""A file descriptor for the socket, for Popen, which then owns it: close it with os.close. On Windows a socket's
+	number is a handle, which Popen doesn't take."""
+	if os.name == "nt":
+		import msvcrt
+		return msvcrt.open_osfhandle(sock.detach(), os.O_BINARY)
+	return sock.detach()
 
 
 class Session:
@@ -28,15 +43,19 @@ class Session:
 	def __init__(self, target, key="", log="", extra=()):
 		self.log = log
 		mine, its = socket.socketpair()
-		cmd = ["ssh"] + SSH_OPTIONS + list(extra)
+		for s in (mine, its):
+			if s.family != getattr(socket, "AF_UNIX", None):
+				s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+		cmd = SSH + SSH_OPTIONS + list(extra)
 		if key:
 			cmd += ["-i", key, "-o", "IdentitiesOnly=yes"]
 		cmd.append(target)
 		err = open(log, "ab") if log else subprocess.DEVNULL
+		fd = Descriptor(its)
 		try:
-			self.proc = subprocess.Popen(cmd, stdin=its.fileno(), stdout=its.fileno(), stderr=err, close_fds=True)
+			self.proc = subprocess.Popen(cmd, stdin=fd, stdout=fd, stderr=err, close_fds=True)
 		finally:
-			its.close()
+			os.close(fd)
 			if log:
 				err.close()
 		self.sock = mine

@@ -19,15 +19,22 @@ Kinds:
                      then every camera's payload in camera order
   ACK   GPU -> rig   ACK: a set arrived whole (the GPU clock's receive time)
   ROW   GPU -> rig   ROW_HEAD, then one results row's bytes (DESC's dtype)
-  PING  either way   PING: the sender's clock; answered by PONG with it echoed
-  PONG
+  PING  either way   PING: the sender's clock, 0; answered by PONG: the
+  PONG               sender's clock echoed, the answering side's clock
   BYE   either way   JSON: why the connection ends ("recording ended", ...)
 
-The rig's clock (luc3d_feeds.clock.HostNs) stamps the frames; the GPU side
-passes those stamps through untouched into its rings, so campy-live's rows on
-the GPU carry the rig's frame times (host_ns) and the rig can time each row
-on its own clock. The GPU side's own times (receive, rows) are on its clock
-and are only ever subtracted from each other.
+The rig's clock (luc3d_feeds.clock.HostNs) stamps the frames. With one rig,
+the GPU side passes those stamps through untouched into its rings, so
+campy-live's rows on the GPU carry the rig's frame times (host_ns) and the rig
+can time each row on its own clock.
+
+With several camera units (gpu.py --unit), each has its own clock, and
+campy-live pairs the cameras' frames by host time (luc3d_live_pose.live
+Cameras.Repair), so they must be on one clock: the GPU side's. The GPU side
+learns each unit's offset (unit clock - GPU clock) from PING/PONG, the
+answer with the shortest round trip of the last few seconds, and writes each
+frame's host time less it. ROW_HEAD's last field gives that unit its offset,
+so it can put the row's host times back on its own clock.
 """
 
 import json, socket, struct
@@ -39,12 +46,15 @@ SET_HEAD = struct.Struct("<qqI")
 CAM_HEAD = struct.Struct("<qqdBI")
 # set number, GPU clock when the set had arrived whole, GPU clock when its frames were in the rings
 ACK = struct.Struct("<qqq")
-# row count on the GPU, the row's frame (set number), GPU clock: set received, frames in the rings, row seen
-ROW_HEAD = struct.Struct("<qqqqq")
+# row count on the GPU, the row's set number (a unit's own: its first camera's frame in the row, cam_frame), GPU
+# clock: set received, frames in the rings, row seen; this unit's clock less the GPU side's (the row's host times
+# are on the GPU side's clock plus it; 0 with one rig)
+ROW_HEAD = struct.Struct("<qqqqqq")
 PING = struct.Struct("<qq")
 
-RAW, JPEG = 0, 1
-CODECS = {"raw": RAW, "jpeg": JPEG}
+RAW, JPEG, HEVC, H264 = 0, 1, 2, 3
+CODECS = {"raw": RAW, "jpeg": JPEG, "hevc": HEVC, "h264": H264}
+STREAMS = (HEVC, H264) # each camera one video stream (stream.py), not a picture a frame
 MAX_BODY = 1 << 30
 
 

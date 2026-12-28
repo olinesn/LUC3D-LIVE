@@ -34,7 +34,7 @@ shared-memory rings: campy's cameras in, each module's results out. One reposito
 | `.` | `luc3d-live` (`luc3d_live`) | **The core**: the supervisor (`luc3d-live run`), the modules' registry, the live view, alerts, the frames to label next |
 | `modules/pose` | `luc3d-live-pose` (`luc3d_live_pose`) | **Pose**: campy-live, SLEAP poses in 2D and 3D |
 | `modules/ephys` | `luc3d-live-ephys` (`luc3d_live_ephys`) | **Ephys**: campy-ephys, a Neuropixels probe from SpikeGLX, with a live sorter |
-| `modules/remote` | `luc3d-live-remote` (`luc3d_live_remote`) | **Remote**: campy-live on a GPU in another computer (a cluster node), its rows published on the rig, with the rig's own GPU as the fallback |
+| `modules/remote` | `luc3d-live-remote` (`luc3d_live_remote`) | **Remote**: campy-live on a GPU in another computer (a cluster node), its rows published on the rig, with the rig's own GPU as the fallback; or one GPU for several camera units (small computers with a camera or two each), their cameras as low-latency video streams |
 
 `modules/usv` (DAS and Vocalocator) and `modules/photometry` are next: their READMEs say what they will read and
 publish. A module says what it is through an entry point in the `luc3d_live.modules` group
