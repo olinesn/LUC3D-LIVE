@@ -17,6 +17,17 @@ def Percentiles(values, qs=(50, 90, 99)):
 	return out
 
 
+def PercentilesOver(values, total, qs=(50, 90, 99)):
+	"""Percentiles of total things of which only len(values) have a value: the rest are later than any, so a percentile
+	that falls among them is None."""
+	v = sorted(values)
+	out = {"n": total, "missing": max(0, total - len(v))}
+	for q in qs:
+		k = max(1, int(math.ceil(q / 100 * total))) - 1
+		out["p{}".format(q)] = round(v[k], 3) if total and k < len(v) else None
+	return out
+
+
 class Csv:
 	"""One line per row, flushed every second (np.loadtxt / pandas read it while it grows)."""
 

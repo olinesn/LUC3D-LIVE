@@ -58,6 +58,13 @@ def Now():
 	return clock.HostNs() + OFFSET_NS
 
 
+def Have(row):
+	"""How many cameras' frames a row was made from, and of how many (a camera left out of its set has host time 0)."""
+	if "host_ns" not in row.dtype.names:
+		return 1, 1
+	return int(np.count_nonzero(row["host_ns"])), int(np.size(row["host_ns"]))
+
+
 class Cameras:
 	"""campy's rings, attached once they are there."""
 
@@ -114,7 +121,7 @@ class Rig:
 			"encoded_ns", "sent_ns", "bytes", "ack_ns", "gpu_recv_ns", "gpu_rings_ns"])
 		self.rowsLog = stats.Csv(os.path.join(args.out, "rig-rows.csv"), ["frame", "source", "arrived_ns",
 			"last_host_ns", "frame_to_row_ms", "published", "published_ns", "on_time", "gpu_rings_to_row_ms",
-			"gpu_recv_to_rings_ms", "set_to_row_ms"])
+			"gpu_recv_to_rings_ms", "set_to_row_ms", "cameras"])
 		names = args.rings.split(",") if args.rings else [livefeed.RingName(args.feed, i) for i in range(args.cameras)]
 		self.cams = Cameras(names, self.events.say)
 		self.codec = codec.Codec(args.codec, args.quality, threads=args.encode_threads, say=self.events.say,
@@ -144,6 +151,9 @@ class Rig:
 			rows_remote_late=0, rows_local=0, published_remote=0, published_local=0, published_local_at_deadline=0,
 			rows_other_layout=0, connections=0, switches=0, encoder_failures=0)
 		self.lat = {REMOTE: [], LOCAL: []}
+		self.fullLat = [] # published rows made from every camera's own frame: a row without a unit's cameras is no answer
+		self.firstSet = self.newestSet = 0 # the feed's sets before this began, and its newest: every frame there was
+		self.longestPauseMs = 0.0
 		self.setLat = [] # remote rows, from the set's last frame on any camera (units: through the GPU side's clock)
 		self.parts = {"read_encode_ms": [], "send_ms": [], "ack_ms": [], "gpu_decode_ms": [], "gpu_live_ms": [],
 			"return_ms": []}
@@ -164,8 +174,9 @@ class Rig:
 					self.otherLayout.add(source)
 					self.events("not published", source=source, why="its rows aren't the published ring's layout")
 				return False
+			gap = (arrived - self.lastPublishNs) / 1e6 if self.lastPublishNs else 0.0
+			self.longestPauseMs = max(self.longestPauseMs, gap)
 			if self.lastPublishNs and self.frameNs:
-				gap = (arrived - self.lastPublishNs) / 1e6
 				if gap > self.args.gap_frames * self.frameNs / 1e6:
 					self.gaps.append({"after_frame": self.published, "next_frame": frame, "ms": round(gap, 1),
 						"source": source, "mode": self.mode, "connected": self.link is not None})
@@ -176,6 +187,9 @@ class Rig:
 			self.lastPublishNs = arrived
 			self.c["published_" + source] += 1
 			self.lat[source].append((arrived - last_host) / 1e6)
+			have, of = Have(row)
+			if have == of:
+				self.fullLat.append((arrived - last_host) / 1e6)
 			return True
 
 	def MakePublisher(self, description, source):
@@ -254,7 +268,7 @@ class Rig:
 						on_time=int(onTime),
 						gpu_rings_to_row_ms=None if liveMs is None else round(liveMs, 3),
 						gpu_recv_to_rings_ms=round((gpuRings - gpuRecv) / 1e6, 3) if gpuRings else None,
-						set_to_row_ms=None if setMs is None else round(setMs, 3))
+						set_to_row_ms=None if setMs is None else round(setMs, 3), cameras=Have(row)[0])
 				elif kind == b"ACK ":
 					n, gpuRecv, gpuRings = wire.ACK.unpack(bytes(body))
 					sent = self.inFlightSent.pop(n, None)
@@ -414,7 +428,7 @@ class Rig:
 	def LogLocal(self, row, lastHost, arrived, published, now):
 		self.rowsLog.Write(frame=int(row["frame"]), source=LOCAL, arrived_ns=arrived, last_host_ns=lastHost,
 			frame_to_row_ms=round((arrived - lastHost) / 1e6, 3), published=int(published),
-			published_ns=now if published else None, on_time=1)
+			published_ns=now if published else None, on_time=1, cameras=Have(row)[0])
 
 	# Sending sets
 	def Send(self):
@@ -422,6 +436,7 @@ class Rig:
 		last = 0
 		poll = a.poll_ms / 1000
 		ended = False
+		self.firstSet = self.newestSet = self.cams.Newest()
 		while not self.stop.is_set():
 			if self.encoding:
 				self.Harvest()
@@ -432,7 +447,7 @@ class Rig:
 				self.Finish()
 				ended = True
 				break
-			n = self.cams.Newest()
+			n = self.newestSet = self.cams.Newest()
 			if n <= last:
 				time.sleep(poll)
 				continue
@@ -515,6 +530,7 @@ class Rig:
 			self.Ship(link, n, meta, payloads, lastHost, tRead, Now())
 
 	def Finish(self, wait_s=1.0):
+		self.newestSet = self.cams.Newest()
 		# The sets still in the encoders when the recording ends: sent once their packets are out
 		t_end = time.monotonic() + wait_s
 		while self.encoding and time.monotonic() < t_end:
@@ -595,13 +611,27 @@ class Rig:
 		s = dict(counts=self.c, codec=self.args.codec, quality=self.codec.quality, deadline_ms=self.args.deadline_ms,
 			frame_to_row_ms={k: stats.Percentiles(v, (50, 90, 99, 99.9)) for k, v in self.lat.items()},
 			set_to_row_ms=stats.Percentiles(self.setLat, (50, 90, 99, 99.9)), encoding=self.codec.Describe(),
-			parts_ms={k: stats.Percentiles(v) for k, v in self.parts.items()}, rtt_ms=stats.Percentiles(self.rtt),
+			every_frame=self.EveryFrame(), parts_ms={k: stats.Percentiles(v) for k, v in self.parts.items()}, rtt_ms=stats.Percentiles(self.rtt),
 			gaps=dict(n=len(self.gaps), total_ms=round(sum(g["ms"] for g in self.gaps), 1),
 				longest_ms=max((g["ms"] for g in self.gaps), default=0), first=self.gaps[:20]),
 			host=socket.gethostname(), ended=datetime.now().isoformat(timespec="seconds"))
 		stats.WriteJson(os.path.join(self.args.out, "rig-summary.json"), s)
 		self.events.say(json.dumps({"published": {k: s["frame_to_row_ms"][k] for k in s["frame_to_row_ms"]},
-			"counts": self.c, "gaps": s["gaps"]["n"]}))
+			"every_frame": s["every_frame"], "counts": self.c, "gaps": s["gaps"]["n"]}))
+
+	def EveryFrame(self):
+		"""The delays over every frame the cameras gave, not only those that came back: the percentiles above leave out
+		each frame with no row. Here a frame with no row, or with one made without some camera's frame, is a miss, and a
+		percentile that falls on a miss is null."""
+		frames = self.newestSet - self.firstSet
+		limit = self.args.deadline_ms
+		within = sum(v <= limit for v in self.fullLat)
+		return dict(frames=frames, no_connection=self.c["sets_no_link"], sets_sent=self.c["sets_sent"],
+			rows=sum(len(v) for v in self.lat.values()), rows_all_cameras=len(self.fullLat), limit_ms=limit,
+			within_limit=sum(x <= limit for v in self.lat.values() for x in v), within_limit_all_cameras=within,
+			within_limit_all_cameras_percent=round(100 * within / frames, 2) if frames else None,
+			frame_to_row_ms=stats.PercentilesOver(self.fullLat, frames),
+			longest_pause_ms=round(self.longestPauseMs, 1))
 
 
 class _Link:
@@ -630,8 +660,10 @@ def Parser():
 	p.add_argument("--gpu-id", type=int, default=0)
 	p.add_argument("--vaapi-device", default="/dev/dri/renderD128")
 	p.add_argument("--keyint", type=int, default=3600, help="Streams: a keyframe every this many frames (and at each "
-		"connection). 3600, once a minute at 60 fps: keyframes once a second made the slowest 1 %% of rows "
-		"~9 ms later (p99 56-59 -> 47-49 ms on two units); TCP loses nothing, so none is needed sooner")
+		"connection). 3600, once a minute at 60 fps: keyframes once a second made the slowest 1 %% of the rows that "
+		"came back ~9 ms later (p99 56-59 -> 47-49 ms on two units; frames with no row aren't in it). TCP delivers "
+		"every packet in order, so a decoder needs none sooner; but a lost packet holds back all behind it until it "
+		"is sent again")
 	p.add_argument("--ffmpeg", default="", help="Streams: the ffmpeg (6.1 or newer; default the system's, else "
 		"imageio-ffmpeg's)")
 	p.add_argument("--gst-python", default="", help="--encoder gst: a Python with GStreamer's bindings "

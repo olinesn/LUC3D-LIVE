@@ -219,6 +219,75 @@ class Proxy:
 		self.Cut()
 
 
+def test_percentiles_over_every_frame():
+	# 100 frames, 97 with a row: the 99th percentile falls on a frame that has none. Over the rows alone it is 97 ms
+	from luc3d_live_remote import stats
+	ms = [float(k) for k in range(1, 98)]
+	assert stats.Percentiles(ms)["p99"] == 97
+	assert stats.PercentilesOver(ms, 100) == {"n": 100, "missing": 3, "p50": 50.0, "p90": 90.0, "p99": None}
+	assert stats.PercentilesOver(ms + [98.0, 99.0], 100)["p99"] == 99
+	assert stats.PercentilesOver([], 0) == {"n": 0, "missing": 0, "p50": None, "p90": None, "p99": None}
+
+
+@pytest.mark.alone # a 400 ms stall, timed
+def test_summary_counts_skipped_and_partial_frames(tmp_path, monkeypatch):
+	"""The link stalls for 400 ms, so sets are skipped, and every tenth row is made without one camera: the summary's
+	every_frame counts both as misses, while the percentiles of the rows that came back show neither. unit_rows.py
+	counts the same from the logs."""
+	monkeypatch.setenv("PYTHONPATH", HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
+	monkeypatch.syspath_prepend(HERE)
+	import unit_rows
+	from luc3d_live_remote import gpu, rig
+	tag = "e{}".format(os.getpid() % 10000)
+	cams, fps, frames = 2, 60, 180
+	port = FreePort()
+	proxy = Proxy(port)
+	gpuOut, rigOut = tmp_path / "gpu", tmp_path / "rig"
+	feeder = Feed(tag, cams, frames, fps, after=str(gpuOut / "gpu-events.jsonl"))
+	g = threading.Thread(target=gpu.Main, args=(["--connect", "127.0.0.1:{}".format(proxy.port), "--cameras", str(cams),
+		"--prefix", tag + "g", "--out", str(gpuOut), "--live-module", "fake_live", "--until", "30", "--",
+		"--leave-out-every", "10"],), daemon=True)
+	g.start()
+
+	def Stall():
+		t_end = time.monotonic() + 20
+		while time.monotonic() < t_end and not (os.path.exists(rigOut / "rig-sets.csv") and
+				'"kind": "publishing"' in open(rigOut / "rig-events.jsonl").read()):
+			time.sleep(0.02)
+		time.sleep(1.0)
+		proxy.flowing.clear()
+		time.sleep(0.4)
+		proxy.flowing.set()
+	threading.Thread(target=Stall, daemon=True).start()
+	try:
+		rig.Main(["--feed", tag, "--cameras", str(cams), "--listen", "127.0.0.1:{}".format(port), "--codec", "raw",
+			"--deadline-ms", "1000", "--out", str(rigOut), "--wait-sec", "20"])
+	finally:
+		proxy.Close()
+	feeder.join(5)
+	g.join(30)
+	s = json.load(open(rigOut / "rig-summary.json"))
+	c, e = s["counts"], s["every_frame"]
+	assert e["frames"] == frames, e
+	assert c["sets_skipped_busy"] >= 10, c # the stall's
+	assert e["sets_sent"] == c["sets_sent"] and e["rows"] == c["published_remote"], (c, e)
+	partial = e["rows"] - e["rows_all_cameras"]
+	assert 0.05 * e["rows"] <= partial <= 0.12 * e["rows"], e
+	assert e["within_limit_all_cameras"] == e["rows_all_cameras"] < e["rows"] == e["within_limit"], e
+	assert e["within_limit_all_cameras_percent"] == round(100 * e["rows_all_cameras"] / frames, 2), e
+	assert e["frame_to_row_ms"]["n"] == frames and e["frame_to_row_ms"]["missing"] == frames - e["rows_all_cameras"], e
+	# Over 1 % of the frames are missing: no 99th percentile, though the rows that came back have one
+	assert e["frame_to_row_ms"]["p50"] is not None and e["frame_to_row_ms"]["p99"] is None, e
+	assert s["frame_to_row_ms"]["remote"]["p99"] < 1000, s["frame_to_row_ms"]
+	assert e["longest_pause_ms"] >= 300, e
+	# The same from the logs the run left
+	u = unit_rows.Summary(str(rigOut), 1000, gpu=str(gpuOut), unit=0)
+	for k in ("frames", "sets_sent", "rows", "rows_all_cameras", "within_limit_all_cameras", "frame_to_row_ms"):
+		assert u[k] == e[k], (k, u, e)
+	assert abs(u["longest_pause_ms"] - e["longest_pause_ms"]) < 0.2, (u, e)
+	assert max(x["ack"] for x in u["slow_acks"]) >= 300, u["slow_acks"]
+
+
 @pytest.mark.alone # times a 50 ms deadline: beside other tests' load, a gap can pass for a stall
 def test_stall_and_drop_mid_recording(tmp_path, monkeypatch):
 	"""The link stalls for 0.5 s, then drops: the fallback's rows fill in within the deadline each time, every

@@ -79,8 +79,9 @@ unit 3: ...                               ┘
   35 times fewer bytes than JPEG, for units on a shared network. No B-frames and no lookahead: each frame's packet comes
   back from the encoder as soon as it has the frame, and the GPU side decodes it as soon as it has the packet. Each new
   connection starts new encoders, so its first frame is a keyframe; `--keyint` (3600, once a minute at 60 fps) adds one
-  every so many frames. Once a second, the keyframes made the slowest 1 % of rows ~9 ms later, and TCP loses nothing,
-  so none is needed sooner.
+  every so many frames. Once a second, the keyframes made the slowest 1 % of the rows that came back ~9 ms later. TCP
+  delivers every packet in order, so a decoder needs none sooner; but a packet lost on the way holds back everything
+  behind it until it is sent again, and the sets skipped meanwhile get no row (`every_frame`, under Logs).
 - **The encoder is campy's own**, as a recording on that computer encodes: ffmpeg with campy's settings
   (`campy.writer.EncoderArgs`: libx265 on the CPU, `--gpu-make vaapi` for AMD and Intel graphics and VA-API boards,
   `nvidia`, ...), or on a Jetson GStreamer (`--encoder gst`), made low-latency. On a Jetson each gray frame goes
@@ -137,6 +138,10 @@ together.
 Logs, on the rig (`--out`): `rig-sets.csv` (each set sent: read, encoded, sent, acknowledged), `rig-rows.csv` (each row
 received, from either source, published or not), `rig-events.jsonl` and `rig-summary.json` (latency percentiles per
 source, the parts of the delay, counts, gaps; on a unit also `set_to_row_ms`, from the set's last frame on any unit).
+Those percentiles are of the rows that came back. `every_frame` in `rig-summary.json` counts every frame the cameras
+gave: how many were sent, came back, came back from every camera and did so within `--deadline-ms`, the longest pause
+between rows, and the delay's percentiles with each frame that has no row, or a row without some camera, as a miss
+(null when a percentile falls on a miss).
 On the GPU computer: `gpu-sets.csv`, `gpu-events.jsonl`, `gpu-summary.json` (with units: each unit's counts, decode
 times and clock offset) and campy-live's own folder.
 
@@ -157,7 +162,8 @@ decoded from its own packet, a keyframe at each start (on a Jetson, both `--gst-
 giving a smaller stream on each). `tests/test_live_stall_ms.py`:
 campy-live leaves out a unit held for 300 ms after `--stall-ms 50`, and with the default waits the whole 300 ms.
 
-For measurements, not tests: `tests/remote/encode_latency.py` times a unit's encoders frame in to packet out as
+For measurements, not tests: `tests/remote/unit_rows.py` counts a finished run again from its logs, over every frame,
+and splits each set's acknowledgement into the way there, the decoding and the way back. `tests/remote/encode_latency.py` times a unit's encoders frame in to packet out as
 `rig.py` feeds them (pipelined, at the cameras' rate) and compares the decoded frames with the originals, for
 several encoder settings in turn. `tests/remote/encode_replay.py` encodes the replay's frames as a unit's streams (every
 camera at once, at a set's pace) at several qualities and times it; the replay plays those streams back

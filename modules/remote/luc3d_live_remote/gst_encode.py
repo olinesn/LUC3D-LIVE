@@ -40,7 +40,7 @@ def Pipeline(a):
 	if enc.startswith("nvv4l2"):
 		# Jetson: into NVMM memory unchanged (NV12 to NV12), then the encoder at one quantizer, set as campy's chain
 		# sets it (a quantizer range of that one value, with a bit rate no frame reaches): its ratecontrol-enable=false
-		# with quant-i-frames / quant-p-frames was ignored on JetPack 6 (every quality gave the same stream)
+		# with quant-i-frames / quant-p-frames was ignored on JetPack 7 (7.2.1: every quality gave the same stream)
 		conv = "nvvidconv ! video/x-raw(memory:NVMM),format=NV12"
 		props = ("maxperf-enable=true preset-level=1 num-B-Frames=0 control-rate=variable_bitrate bitrate=4000000000 "
 			"qp-range={q},{q}:{q},{q}:{q},{q} iframeinterval={k} idrinterval={k} insert-sps-pps=true").format(

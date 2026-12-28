@@ -24,6 +24,8 @@ def Main():
 	p.add_argument("--wait-sec")
 	p.add_argument("--delay-ms", type=float, default=2.0)
 	p.add_argument("--pair", default="number", choices=["number", "host"])
+	p.add_argument("--leave-out-every", type=int, default=0, help="Every so many rows, one without the last camera "
+		"(host_ns 0, cam_frame -1), as campy-live's when a camera is left out")
 	a, _ = p.parse_known_args()
 	open(a.ready_file, "w").close()
 	names = a.rings.split(",")
@@ -67,6 +69,8 @@ def Main():
 		row["host_ns"] = [f.hostTime for f in frames]
 		row["mean"] = [float(f.image.mean()) for f in frames]
 		row["cam_frame"] = [f.frameNumber for f in frames]
+		if a.leave_out_every and (counts["rows"] + 1) % a.leave_out_every == 0:
+			row["host_ns"][-1], row["cam_frame"][-1] = 0, -1
 		spread = (max(f.hostTime for f in frames) - min(f.hostTime for f in frames)) / 1e6
 		counts["worst_pair_ms"] = max(counts["worst_pair_ms"], spread)
 		counts["rows"] += 1
