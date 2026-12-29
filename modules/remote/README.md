@@ -92,13 +92,14 @@ unit 3: ...                               ┘
   ARM assembly gives wrong frames (a block that turns from white to black stays white); that is several times
   slower, so an ARM unit should encode on its hardware.
 - **A Jetson's encoder slows down when it has little to do**, and 2 cameras are little: a Jetson AGX Orin's then runs
-  at about 195 of its 998 MHz, and each frame waits for it. `--gst-awake 256` also encodes blank 256 x 256 pictures
-  without a pause while the GPU side is connected (`gst_awake.py`), which brings the clock to about 415 MHz: a set in
-  to its packets out 8.2 ms median and 8.9 ms p99, against 14.4 and 17.1 ms, with the same pictures, for about 1 W
-  more and about 0.6 of a CPU core. `1280` gives 6.0 and 6.9 ms for about 3.4 W more. No setting of the encoder's own
-  did this. If it ends by itself, the cameras' streams go on, slower, and the logs say so (`awake stream ended`;
-  `awake_ended` in `rig-summary.json`). Off by default: not tried yet beside a recording's encoders on the same
-  Jetson.
+  at about 195 of its 998 MHz, and each frame waits for it. So beside a Jetson's own encoder the rig side also encodes
+  blank 256 x 256 pictures without a pause while the GPU side is connected (`gst_awake.py`), which brings the clock to
+  about 415 MHz: a set in to its packets out 8.2 ms median and 8.9 ms p99, against 14.4 and 17.1 ms, with the same
+  pictures, for about 1 W more and about 0.6 of a CPU core. A recording on the same Jetson doesn't make it needless:
+  with campy's recorder encoding the 2 cameras too, 99.6 % of the frames had their row within 35 ms with it and 91.5 %
+  without, and the recordings were whole. `--gst-awake 0` turns it off; `--gst-awake 1280` gives 6.0 and 6.9 ms for
+  about 3.4 W more. No setting of the encoder's own did this. If it ends by itself, the cameras' streams go on,
+  slower, and the logs say so (`awake stream ended`; `awake_ended` in `rig-summary.json`).
 - **Sets go into the encoders while earlier ones encode** (`--encode-depth`, 3): a set is sent once all its
   cameras' packets are out, and the next sets go in meanwhile, so an encoder slower than a frame interval still keeps
   the cameras' rate (a Jetson's takes 14-20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set

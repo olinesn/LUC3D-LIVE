@@ -127,7 +127,8 @@ class Rig:
 		self.codec = codec.Codec(args.codec, args.quality, threads=args.encode_threads, say=self.events.say,
 			stream_options=dict(encoder=args.encoder, ffmpeg=args.ffmpeg, gpu_make=args.gpu_make, gpu_id=args.gpu_id,
 				vaapi_device=args.vaapi_device, keyint=args.keyint, gst_python=args.gst_python,
-				gst_encoder=args.gst_encoder, gst_path=args.gst_path, gst_awake=args.gst_awake),
+				gst_encoder=args.gst_encoder, gst_path=args.gst_path,
+				gst_awake=stream.AwakeSide(args.encoder, args.gst_encoder, args.gst_awake)),
 			awake_ended=self.AwakeEnded)
 		self.encodingFor = None # the connection the stream encoders were started for
 		self.encoding = collections.deque() # sets in the stream encoders, oldest first: (n, meta, last host ns, read ns,
@@ -678,10 +679,10 @@ def Parser():
 	p.add_argument("--gst-path", default="nv12", choices=list(stream.GST_PATHS), help="--encoder gst: nv12 (each gray "
 		"frame as NV12 straight into the encoder: a Jetson AGX Orin's 2 cameras, a set in to its packets out 14.3 ms "
 		"median) or campy (campy's own Jetson chain, as a recording encodes: the same stream, 20.2 ms)")
-	p.add_argument("--gst-awake", type=int, default=0, metavar="SIDE", help="--encoder gst, on a Jetson: also encode "
+	p.add_argument("--gst-awake", type=int, default=None, metavar="SIDE", help="--encoder gst, on a Jetson: also encode "
 		"blank pictures of SIDE x SIDE without a pause while connected, so the encoder's clock stays up "
-		"(gst_awake.py). 256: a Jetson AGX Orin's 2 cameras' sets in 8.2 ms median, not 14.4, for ~1 W more. Not "
-		"tried beside a recording's encoders. Default 0: none")
+		"(gst_awake.py). Default 256: a Jetson AGX Orin's 2 cameras' sets in 8.2 ms median, not 14.4, for ~1 W and ~0.6 "
+		"of a CPU core more, also while they are recorded. 0: none")
 	p.add_argument("--unit-name", default="", help="This unit's name in the GPU side's logs (default the host name)")
 	p.add_argument("--clock-offset-ms", type=float, default=0, help=argparse.SUPPRESS) # tests: another computer's clock
 	p.add_argument("--encode-threads", type=int, default=8)
