@@ -84,6 +84,8 @@ def test_rows_come_back(tmp_path, codec, monkeypatch):
 	assert gs["counts"]["sets"] == summary["counts"]["sets_sent"]
 
 
+@pytest.mark.alone # needs 60 rows of 90 frames: beside 3 other test workers on GitHub's Windows runner it had 58 once
+# (2026-12-29)
 def test_pixels_and_times_intact(tmp_path, monkeypatch):
 	"""Reads the published ring itself while it runs: each row's means are the frames' values, its host times the
 	rig's."""
@@ -92,7 +94,7 @@ def test_pixels_and_times_intact(tmp_path, monkeypatch):
 	tag = "p{}".format(os.getpid() % 10000)
 	port = FreePort()
 	cams = 2
-	feeder = Feed(tag, cams, 90, 60)
+	feeder = Feed(tag, cams, 90, 60, after=str(tmp_path / "gpu" / "gpu-events.jsonl"))
 	threading.Thread(target=gpu.Main, args=(["--connect", "127.0.0.1:{}".format(port), "--cameras", str(cams),
 		"--prefix", tag + "g", "--out", str(tmp_path / "gpu"), "--live-module", "fake_live", "--until", "30"],),
 		daemon=True).start()
@@ -129,6 +131,7 @@ def test_pixels_and_times_intact(tmp_path, monkeypatch):
 		assert np.all(row["host_ns"] > 0)
 
 
+@pytest.mark.alone # needs 60 rows of 90 frames, as the test above
 def test_fallback_while_gpu_away(tmp_path, monkeypatch):
 	"""No GPU side at all: the local fallback's rows are published, and each comes from it."""
 	monkeypatch.setenv("PYTHONPATH", HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
