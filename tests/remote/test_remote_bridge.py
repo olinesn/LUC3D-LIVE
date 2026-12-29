@@ -51,6 +51,8 @@ def Expected(frame, c):
 	return float((frame * 7 + c * 31) % 251)
 
 
+@pytest.mark.alone # times rows against a 1 s deadline, and needs 9 in 10 sets back: beside 3 other test workers on GitHub's
+# Windows runner no message got through for 1.05 s once (2026-12-28), and 25 of 115 sets had no row once (2026-12-29)
 @pytest.mark.parametrize("codec", ["raw", "jpeg"])
 def test_rows_come_back(tmp_path, codec, monkeypatch):
 	monkeypatch.setenv("PYTHONPATH", HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
@@ -76,7 +78,8 @@ def test_rows_come_back(tmp_path, codec, monkeypatch):
 	# Every set sent came back as a row, but for the last few still in campy-live's hands as the recording ended
 	assert c["published_remote"] >= 0.9 * c["sets_sent"], c
 	rows = np.genfromtxt(tmp_path / "rig" / "rig-rows.csv", delimiter=",", names=True, dtype=None, encoding=None)
-	assert np.all(rows["frame_to_row_ms"] < 1000)
+	late = rows[~(rows["frame_to_row_ms"] < 1000)]
+	assert not len(late), "{}: {}".format(rows.dtype.names, late.tolist()) # each late row's times: where it waited
 	gs = json.load(open(tmp_path / "gpu" / "gpu-summary.json"))
 	assert gs["counts"]["sets"] == summary["counts"]["sets_sent"]
 

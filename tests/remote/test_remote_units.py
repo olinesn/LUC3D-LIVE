@@ -196,7 +196,6 @@ def test_two_replays_start_together(tmp_path, monkeypatch):
 		replay.Main(args[:4] + ["--wait-sec", "0.3", "--follow", where, "--feed", tag + "n"])
 
 
-@pytest.mark.alone # timed
 def test_gst_path_chooses_the_jetson_encode_path():
 	"""--gst-path: nv12 (the default) gives the encoder each gray frame as NV12, with no campy chain; campy gives
 	campy's own Jetson chain; anything else is refused."""
@@ -337,6 +336,7 @@ def test_the_awake_stream_raises_a_jetsons_encoder_clock():
 	assert not os.path.exists("/proc/{}".format(pid))
 
 
+@pytest.mark.alone # timed
 def test_sets_go_into_the_encoders_while_earlier_ones_encode():
 	"""Codec.Put / Ready / Take, as the rig side uses them: two cameras whose encoders take 40 ms a frame (a Jetson's
 	take ~20 ms a 1280 x 1024 frame), fed at 60 fps with up to 3 sets in them, give back all 30 sets, in order, in
