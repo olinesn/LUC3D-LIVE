@@ -455,6 +455,8 @@ while n < 3_000_000:
 		break
 	n += len(data)
 	s.sendall(data)
+while s.recv(1 << 16): # until the other end has read everything: Windows drops what is still on its way as this ends
+	pass
 sys.stderr.write("asked for " + sys.argv[-1])
 sys.stderr.flush() # _exit writes nothing out
 os._exit(7)
@@ -477,6 +479,7 @@ def test_ssh_gets_a_socket_on_every_system(tmp_path, monkeypatch):
 			assert data, (len(got), s.Why())
 			got += data
 		assert got[:7] == b"nodelay" and got[7:] == payload
+		s.sock.shutdown(socket.SHUT_WR)
 		assert s.proc.wait(20) == 7
 		try:
 			assert s.sock.recv(1) == b""
@@ -569,7 +572,9 @@ def test_relay_reads_nothing_before_the_rig_side_speaks():
 	relay.stdin.flush()
 	conn, _ = srv.accept()
 	assert relay.wait(5) == 0
-	assert b"said nothing" in relay.stderr.read()
+	# Its line, not all until the pipe closes: on Windows this process can hold a copy of the pipe's other end for as
+	# long as pytest keeps an error raised while Popen made the pipe (a ring an earlier test left, collected just then)
+	assert b"said nothing" in relay.stderr.readline()
 	conn.settimeout(1)
 	assert conn.recv(1) == b"" # closed, nothing passed on
 	conn.close()
