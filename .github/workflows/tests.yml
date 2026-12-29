@@ -22,6 +22,9 @@ concurrency:
 env:
   # campy, which LUC3D-LIVE runs on: its dev branch unless the CAMPY_REF repository variable or the run says otherwise
   CAMPY_REF: ${{ inputs.campy_ref || vars.CAMPY_REF || 'dev' }}
+  # A test stuck for 2 minutes prints where each of its threads is, and goes on: a job that ran into its time limit
+  # didn't even name the test
+  PYTEST_ADDOPTS: -o faulthandler_timeout=120
 
 jobs:
   ruff:
