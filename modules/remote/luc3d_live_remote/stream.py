@@ -183,6 +183,14 @@ def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=3600, py
 AWAKE_SIDES = (256, 4096) # the smallest measured (the encoder takes none under 145 wide), its largest
 
 
+def AwakeSide(encoder, gst_encoder="", asked=None):
+	"""The awake stream's size for these encoder settings: asked (0: none), or, when nothing is asked, 256 beside a
+	Jetson's own encoder and none elsewhere."""
+	if asked is not None:
+		return asked
+	return AWAKE_SIDES[0] if encoder == "gst" and (not gst_encoder or gst_encoder.startswith("nvv4l2")) else 0
+
+
 def AwakeCommand(side, python=""):
 	"""The blank stream that keeps a Jetson's encoder awake (gst_awake.py), its pictures side x side."""
 	if not AWAKE_SIDES[0] <= side <= AWAKE_SIDES[1] or side % 2:

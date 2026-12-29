@@ -289,6 +289,20 @@ def test_gst_awake_reaches_the_encoders_and_its_end_the_logs(tmp_path, capsys):
 		assert "--gst-awake" in capsys.readouterr().err, bad
 
 
+def test_the_awake_stream_is_on_by_default_beside_a_jetsons_encoder_only(tmp_path):
+	"""With no --gst-awake: 256 for --encoder gst with a Jetson's element, none for ffmpeg, another element or JPEG;
+	--gst-awake 0 turns it off."""
+	from luc3d_live_remote import rig
+	jetson = ["--codec", "hevc", "--encoder", "gst"]
+	for k, (args, side) in enumerate(((jetson, 256), (jetson + ["--gst-encoder", "nvv4l2h265enc"], 256),
+			(jetson + ["--gst-awake", "0"], 0), (jetson + ["--gst-awake", "1280"], 1280),
+			(jetson + ["--gst-encoder", "x265enc"], 0), (["--codec", "hevc"], 0), ([], 0))):
+		r = rig.Rig(rig.Parser().parse_args(args + ["--out", str(tmp_path / str(k))]))
+		for log in (r.events, r.setsLog, r.rowsLog):
+			log.Close()
+		assert r.codec.opts["gst_awake"] == side, args
+
+
 @pytest.mark.alone # reads the encoder's clock while it encodes in real time
 def test_the_awake_stream_raises_a_jetsons_encoder_clock():
 	"""On a Jetson: with the awake stream, the encoder's clock is at least 1.5 times as high while 2 cameras encode at
