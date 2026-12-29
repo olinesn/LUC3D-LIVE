@@ -8,7 +8,7 @@ given. Each set's time runs from putting its frames in to having every
 camera's packet. Once the run is over (so decoding takes no time from it),
 each frame is decoded (PyAV) and compared with the original.
 
-  python tests/remote/encode_latency.py --npy a.npy,b.npy --settings gst/nv12/26,gst/campy/26,ffmpeg/vaapi/26
+  python tests/remote/encode_latency.py --npy a.npy,b.npy --settings gst/nv12/26,gst/nv12/26/256,ffmpeg/vaapi/26
 
 encode_replay.py writes a unit's streams for the replay; this one times them as rig.py feeds them.
 """
@@ -82,7 +82,8 @@ def Main(argv=None):
 	p.add_argument("--fps", type=float, default=60)
 	p.add_argument("--depth", type=int, default=3)
 	p.add_argument("--settings", default="gst/nv12/26,gst/campy/26", help="Comma-separated encoder/how/quality: "
-		"gst/nv12 or gst/campy (rig --gst-path), or ffmpeg/<campy gpuMake, or cpu>")
+		"gst/nv12 or gst/campy (rig --gst-path), with /<side> after the quality for rig --gst-awake, or "
+		"ffmpeg/<campy gpuMake, or cpu>")
 	p.add_argument("--repeat", type=int, default=2, help="Each setting this many times, alternating")
 	p.add_argument("--out", default="")
 	a = p.parse_args(argv)
@@ -90,8 +91,8 @@ def Main(argv=None):
 	frames = [f[..., 0] if f.ndim == 4 else f for f in frames]
 	settings = []
 	for spec in a.settings.split(","):
-		enc, how, q = spec.split("/")
-		opts = dict(encoder="gst", gst_path=how) if enc == "gst" else dict(encoder="ffmpeg",
+		enc, how, q, *awake = spec.split("/")
+		opts = dict(encoder="gst", gst_path=how, gst_awake=int(awake[0]) if awake else 0) if enc == "gst" else dict(encoder="ffmpeg",
 			gpu_make="" if how == "cpu" else how)
 		settings.append((spec, opts, int(q)))
 	results = []

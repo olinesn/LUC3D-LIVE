@@ -218,6 +218,125 @@ def test_gst_path_chooses_the_jetson_encode_path():
 	assert chain.startswith("rawvideoparse") and "num-B-Frames=0" in chain
 
 
+# An awake stream's stand-in, as gst_awake.py: until its stdin ends, or, with an argument, ends by itself saying why
+FAKE_AWAKE = """
+import sys
+if len(sys.argv) > 1:
+	sys.stderr.write("some library's line\\n" + sys.argv[1] + "\\n")
+	sys.exit(1)
+sys.stdin.buffer.read()
+"""
+
+
+def test_the_awake_stream_lives_as_long_as_the_connection(monkeypatch):
+	"""--gst-awake: one awake stream for all the cameras, kept over new encoders on the same rig side, ended by Reset
+	(no connection, or the end); without the option none. If it ends by itself, the encoders go on, it is said once,
+	and the next Start has a new one."""
+	from luc3d_live_remote import codec, stream
+	how, sides = [], []
+	monkeypatch.setattr(stream, "GstCommand", lambda *a: ([sys.executable, "-c", SLOW_ENCODER], None))
+	monkeypatch.setattr(stream, "AwakeCommand", lambda side, python="": sides.append(side) or
+		[sys.executable, "-c", FAKE_AWAKE] + how)
+	said = []
+	c = codec.Codec("hevc", 26, stream_options=dict(encoder="gst", gst_awake=256), awake_ended=said.append)
+	img = np.zeros((4, 4, 1), np.uint8)
+	try:
+		c.Start([img.shape] * 2, 60, ["a", "b"])
+		first = c.awake
+		c.Start([img.shape] * 2, 60, ["a", "b"])
+		assert c.awake is first and first.Running() and sides == [256]
+		c.Reset()
+		assert c.awake is None and not first.Running()
+		first.watcher.join(10)
+		assert said == [] # ended on purpose
+
+		how.append("no encoder left")
+		c.Start([img.shape] * 2, 60, ["a", "b"])
+		broken = c.awake
+		broken.watcher.join(20)
+		assert said == ["some library's line | no encoder left"]
+		assert c.Encode([img, img], [1, 1], timeout=20) == [b"abc", b"abc"]
+		how.clear()
+		c.Start([img.shape] * 2, 60, ["a", "b"])
+		assert c.awake is not broken and c.awake.Running() and len(said) == 1
+		c.Reset()
+
+		c = codec.Codec("hevc", 26, stream_options=dict(encoder="gst"))
+		c.Start([img.shape], 60, ["a"])
+		assert c.awake is None and c.Describe()["gst_awake"] == 0
+	finally:
+		c.Reset()
+
+
+def test_gst_awake_reaches_the_encoders_and_its_end_the_logs(tmp_path, capsys):
+	"""rig --gst-awake: to the codec and what the logs say of it; an awake stream that ended by itself is counted and in
+	rig-events.jsonl. Refused where there is no Jetson encoder to keep awake, and at a size it doesn't take."""
+	from luc3d_live_remote import rig
+	base = ["--codec", "hevc", "--encoder", "gst", "--out", str(tmp_path)]
+	r = rig.Rig(rig.Parser().parse_args(base + ["--gst-awake", "256"]))
+	assert r.codec.opts["gst_awake"] == r.codec.Describe()["gst_awake"] == 256
+	r.codec.awakeEnded("no encoder left")
+	assert r.c["awake_ended"] == 1
+	for log in (r.events, r.setsLog, r.rowsLog):
+		log.Close()
+	last = json.loads(open(tmp_path / "rig-events.jsonl").read().splitlines()[-1])
+	assert (last["kind"], last["error"]) == ("awake stream ended", "no encoder left")
+	for bad in (["--encoder", "ffmpeg", "--gst-awake", "256"], ["--codec", "jpeg", "--gst-awake", "256"],
+			["--gst-encoder", "x265enc", "--gst-awake", "256"], ["--gst-awake", "100"], ["--gst-awake", "257"],
+			["--gst-awake", "-1"]):
+		with pytest.raises(SystemExit):
+			rig.Main(base + bad)
+		assert "--gst-awake" in capsys.readouterr().err, bad
+
+
+@pytest.mark.alone # reads the encoder's clock while it encodes in real time
+def test_the_awake_stream_raises_a_jetsons_encoder_clock():
+	"""On a Jetson: with the awake stream, the encoder's clock is at least 1.5 times as high while 2 cameras encode at
+	60 fps, and their streams are the same bytes. It ends when its rig side is killed, too."""
+	import glob
+	StreamTools("gst")
+	clocks = glob.glob("/sys/class/devfreq/*.nvenc/cur_freq")
+	if not clocks:
+		pytest.skip("no encoder clock to read (/sys/class/devfreq/*.nvenc)")
+	from luc3d_live_remote import codec, stream
+	shape = (1024, 1280, 1)
+	pictures = [[Picture(k, cam, shape) for cam in range(2)] for k in range(1, 181)]
+	mhz, streams = {}, {}
+	for side in (0, 256):
+		c = codec.Codec("hevc", 26, stream_options=dict(encoder="gst", gst_awake=side))
+		try:
+			c.Start([shape] * 2, 60, ["a", "b"])
+			seen, out = [], []
+			t0 = None
+			for k, imgs in enumerate(pictures):
+				while t0 is not None and time.monotonic() < t0 + k / 60:
+					time.sleep(0.001)
+				out.append(c.Encode(imgs, [k, k], timeout=20))
+				t0 = t0 or time.monotonic() # from the first packets: the encoders have started
+				if k >= 60:
+					seen.append(int(open(clocks[0]).read()) / 1e6)
+			assert not side or c.awake.Running()
+			mhz[side], streams[side] = float(np.mean(seen)), out
+		finally:
+			c.Reset()
+	assert mhz[256] > 1.5 * mhz[0], mhz
+	assert streams[256] == streams[0]
+
+	# A rig side that is killed closes nothing itself
+	script = "import subprocess, sys, time; p = subprocess.Popen({!r}, stdin=subprocess.PIPE, " \
+		"stdout=subprocess.DEVNULL); print(p.pid, flush=True); time.sleep(60)".format(stream.AwakeCommand(256))
+	parent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+	pid = int(parent.stdout.readline())
+	time.sleep(2)
+	assert os.path.exists("/proc/{}".format(pid))
+	parent.kill()
+	parent.wait()
+	t_end = time.monotonic() + 10
+	while os.path.exists("/proc/{}".format(pid)) and time.monotonic() < t_end:
+		time.sleep(0.05)
+	assert not os.path.exists("/proc/{}".format(pid))
+
+
 def test_sets_go_into_the_encoders_while_earlier_ones_encode():
 	"""Codec.Put / Ready / Take, as the rig side uses them: two cameras whose encoders take 40 ms a frame (a Jetson's
 	take ~20 ms a 1280 x 1024 frame), fed at 60 fps with up to 3 sets in them, give back all 30 sets, in order, in

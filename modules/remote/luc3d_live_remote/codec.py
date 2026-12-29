@@ -20,7 +20,7 @@ DEFAULT_QUALITY = {"raw": 0, "jpeg": 90, "hevc": 26, "h264": 23}
 
 
 class Codec:
-	def __init__(self, name="jpeg", quality=None, threads=8, stream_options=None, say=print):
+	def __init__(self, name="jpeg", quality=None, threads=8, stream_options=None, say=print, awake_ended=lambda why: None):
 		if name not in wire.CODECS:
 			raise ValueError("codec {!r}: one of {}".format(name, ", ".join(wire.CODECS)))
 		self.name, self.code = name, wire.CODECS[name]
@@ -29,6 +29,8 @@ class Codec:
 		self.say = say
 		self.opts = dict(stream_options or {})
 		self.encoders = None # stream codecs: one process a camera, for the current connection
+		self.awake = None # a Jetson's: the blank stream that keeps its encoder's clock up (option gst_awake)
+		self.awakeEnded = awake_ended
 		if self.code == wire.JPEG:
 			import cv2
 			self.cv2 = cv2
@@ -44,12 +46,15 @@ class Codec:
 			d["gpu_make"] = self.opts.get("gpu_make", "") or "cpu"
 			if d["encoder"] == "gst":
 				d["gst_path"] = self.opts.get("gst_path", "nv12")
+				d["gst_awake"] = self.opts.get("gst_awake", 0)
 		return d
 
 	# Streams: started for each connection, so each begins with a keyframe
 	def Start(self, shapes, fps, names):
-		self.Reset()
+		self._CloseEncoders()
 		o = self.opts
+		if o.get("gst_awake", 0) and (self.awake is None or not self.awake.Running()):
+			self.awake = stream.Awake(stream.AwakeCommand(o["gst_awake"], o.get("gst_python", "")), self.awakeEnded)
 		encs = []
 		cmd = []
 		for shape, name in zip(shapes, names):
@@ -64,10 +69,16 @@ class Codec:
 		self.encoders = encs
 		return " ".join(cmd)
 
-	def Reset(self):
+	def _CloseEncoders(self):
 		encs, self.encoders = self.encoders, None
 		for e in encs or ():
 			e.Close()
+
+	def Reset(self):
+		self._CloseEncoders()
+		awake, self.awake = self.awake, None
+		if awake is not None:
+			awake.Close()
 
 	def _Encode(self, img):
 		if self.code == wire.RAW:

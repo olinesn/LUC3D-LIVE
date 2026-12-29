@@ -27,7 +27,8 @@ start code.
   stream, ~6 ms sooner (a Jetson AGX Orin's 2 cameras at 60 fps, a set in to
   its packets out: 14.3 ms median, against 20.2 ms through campy's own chain
   for it, path "campy": campy.writer JetsonEncoderArgs, gpuMake "jetson", as
-  a recording encodes, made low-latency).
+  a recording encodes, made low-latency). AwakeCommand (gst_awake.py) keeps
+  that encoder's clock up beside them: 8.2 ms.
 
 Frames are full range (0-255, colorRange "full"): the decoder's Y plane is
 the camera's own gray levels again.
@@ -177,6 +178,50 @@ def GstCommand(shape, fps, codec="hevc", quality=26, encoder="", keyint=3600, py
 	elif encoder:
 		cmd += ["--encoder", encoder]
 	return cmd, dict(os.environ)
+
+
+AWAKE_SIDES = (256, 4096) # the smallest measured (the encoder takes none under 145 wide), its largest
+
+
+def AwakeCommand(side, python=""):
+	"""The blank stream that keeps a Jetson's encoder awake (gst_awake.py), its pictures side x side."""
+	if not AWAKE_SIDES[0] <= side <= AWAKE_SIDES[1] or side % 2:
+		raise ValueError("an awake stream of {0} x {0}: an even number from {1} to {2}".format(side, *AWAKE_SIDES))
+	helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gst_awake.py")
+	return [python or "/usr/bin/python3", helper, "--side", str(int(side))]
+
+
+class Awake:
+	"""The awake stream's process, until Close. The cameras' streams don't need it: if it ends by itself they are
+	slower again, and ended(why) is called."""
+
+	def __init__(self, cmd, ended=lambda why: None):
+		self.ended, self.closing = ended, False
+		# The Jetson's encoder library writes to stdout
+		self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+		self.watcher = threading.Thread(target=self._Watch, daemon=True)
+		self.watcher.start()
+
+	def _Watch(self):
+		last = collections.deque((x.decode("utf-8", "replace").strip()[:300] for x in self.proc.stderr), maxlen=5)
+		code = self.proc.wait()
+		if not self.closing:
+			self.ended(" | ".join(x for x in last if x) or "exit code {}".format(code))
+
+	def Running(self):
+		return self.proc.poll() is None
+
+	def Close(self):
+		self.closing = True
+		try:
+			self.proc.stdin.close()
+		except OSError:
+			pass
+		try:
+			self.proc.wait(2)
+		except subprocess.TimeoutExpired:
+			self.proc.kill()
+			self.proc.wait(5)
 
 
 class Encoder:
