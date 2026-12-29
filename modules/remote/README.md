@@ -156,6 +156,10 @@ between rows, and the delay's percentiles with each frame that has no row, or a 
 On the GPU computer: `gpu-sets.csv`, `gpu-events.jsonl`, `gpu-summary.json` (with units: each unit's counts, decode
 times and clock offset) and campy-live's own folder.
 
+Each log is written by a thread of its own, so a slow disk delays no row: the lines wait in memory and get to the file
+once the disk takes them. Normally a CSV's line is in the file within about a second, an event at once, and every line
+when the program ends. A full disk costs log lines (said once on the console), not rows.
+
 ## Tests
 
 `tests/remote/test_remote_bridge.py` runs both sides and a stand-in for campy-live on one computer: rows come back
@@ -163,6 +167,9 @@ through JPEG and raw with the frames' own pixels and host times; with no GPU sid
 through a relay that stalls for 0.5 s and then drops the connection, every frame gets a row within the deadline, in
 order, and the GPU side's rows take over again once it reconnects; and through ssh to an sshd of the test's own on
 loopback, with the key restricted to the relay, rows come back and the key gets no `-R`, no `-W` and no command.
+
+`tests/remote/test_remote_logs.py` blocks the disk under each log: every row, ACK and set still goes through, and every
+line is in the file once the disk is back.
 
 `tests/remote/test_remote_units.py` runs two units, each with its own cameras, frame numbers and a clock 300 ms ahead
 or 250 ms behind, into one GPU side, with a stand-in for campy-live that pairs the cameras by host time: each unit's
