@@ -5,7 +5,7 @@ across units, each unit gets the rows back matched to its own sets and on its ow
 with a new stream, and camera names two units share are refused. And the stream codecs on their own: one packet a
 frame, each decoded as soon as it comes, a keyframe at each start."""
 
-import json, os, platform, subprocess, sys, threading, time
+import json, os, platform, subprocess, sys, threading, time, types
 
 import numpy as np
 import pytest
@@ -541,6 +541,40 @@ def Watch(name, seen, t_max=40):
 	finally:
 		if res is not None:
 			res.Close() # (left to the garbage collector, its shared memory can't close: BufferError)
+
+
+def test_the_stand_in_doesnt_wait_for_a_skipped_frame(monkeypatch):
+	"""fake_live.py --pair host: the second camera's frame 2 was skipped and its frame 3 is there, so frame 2 won't
+	come: no pair, at once. A frame that can still come is waited for."""
+	monkeypatch.syspath_prepend(HERE)
+	import fake_live
+	tag = "k{}".format(os.getpid() % 10000)
+	writers = [livefeed.RingWriter(livefeed.RingName(tag, c), (4, 4, 1), np.uint8, frameRate=60, camera=c,
+		cameraName="cam{}".format(c)) for c in range(2)]
+	readers = []
+
+	def Write(c, n):
+		writers[c].Write(np.zeros((4, 4, 1), np.uint8), n, 10 ** 9 + round(n * 1e9 / 60), n / 60)
+	naps = []
+
+	def Nap(s): # instead of time.sleep: the frame waited for comes
+		naps.append(s)
+		assert len(naps) == 1
+		Write(1, 4)
+	monkeypatch.setattr(fake_live, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=Nap))
+	try:
+		for n in (1, 2, 3, 4):
+			Write(0, n)
+		for n in (1, 3):
+			Write(1, n)
+		readers = [livefeed.RingReader(livefeed.RingName(tag, c)) for c in range(2)]
+		assert fake_live.Pair(readers, 2, "no stop file") is None and not naps
+		assert [f.frameNumber for f in fake_live.Pair(readers, 4, "no stop file")] == [4, 4] and len(naps) == 1
+	finally:
+		for r in readers:
+			r.Close()
+		for w in writers:
+			w.Close()
 
 
 @pytest.mark.alone # times rows against a 1 s deadline, with 2 rig sides and their encoders: beside other tests' load,
