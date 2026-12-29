@@ -476,7 +476,10 @@ def test_gst_quality_sets_the_quantizer(gst_path):
 
 def UnitFeed(units, frames, fps, events_file, ready_units):
 	"""Writes each unit's rings: frame k of every camera of every unit at one host time (as cameras triggered
-	together), each unit numbering its frames its own way (+1000 a unit). Starts once the GPU side has every unit."""
+	together), each unit numbering its frames its own way (+1000 a unit). Starts once the GPU side has every unit.
+	The host times are the trigger's, exactly 1 / fps apart, however late this loop writes a frame: stamped as they
+	were written, a frame 9 ms late was within half a frame of the next, and the stand-in campy-live, which pairs
+	frames that near, could take either."""
 	writers = []
 	for u, tag in enumerate(units):
 		writers.append([livefeed.RingWriter(livefeed.RingName(tag, c), SHAPE, np.uint8, frameRate=fps, camera=c,
@@ -489,11 +492,11 @@ def UnitFeed(units, frames, fps, events_file, ready_units):
 				break
 			time.sleep(0.02)
 		time.sleep(0.5) # their clocks: the first PONGs
-		t0 = time.monotonic()
+		t0 = clock.HostNs() # not time.monotonic(): on Windows it steps 15.6 ms, and a frame went before its own time
 		for k in range(1, frames + 1):
-			while time.monotonic() < t0 + k / fps:
+			t = t0 + round(k * 1e9 / fps)
+			while clock.HostNs() < t:
 				time.sleep(0.0005)
-			t = clock.HostNs()
 			for u, ws in enumerate(writers):
 				for c, w in enumerate(ws):
 					n = k + 1000 * u
