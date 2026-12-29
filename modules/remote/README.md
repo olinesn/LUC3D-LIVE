@@ -91,6 +91,14 @@ unit 3: ...                               ┘
   newer on the unit, and PyAV on the GPU side. On an ARM unit, libx265 4.x runs in plain C (`asm=0`), because its
   ARM assembly gives wrong frames (a block that turns from white to black stays white); that is several times
   slower, so an ARM unit should encode on its hardware.
+- **A Jetson's encoder slows down when it has little to do**, and 2 cameras are little: a Jetson AGX Orin's then runs
+  at about 195 of its 998 MHz, and each frame waits for it. `--gst-awake 256` also encodes blank 256 x 256 pictures
+  without a pause while the GPU side is connected (`gst_awake.py`), which brings the clock to about 415 MHz: a set in
+  to its packets out 8.2 ms median and 8.9 ms p99, against 14.4 and 17.1 ms, with the same pictures, for about 1 W
+  more and about 0.6 of a CPU core. `1280` gives 6.0 and 6.9 ms for about 3.4 W more. No setting of the encoder's own
+  did this. If it ends by itself, the cameras' streams go on, slower, and the logs say so (`awake stream ended`;
+  `awake_ended` in `rig-summary.json`). Off by default: not tried yet beside a recording's encoders on the same
+  Jetson.
 - **Sets go into the encoders while earlier ones encode** (`--encode-depth`, 3): a set is sent once all its
   cameras' packets are out, and the next sets go in meanwhile, so an encoder slower than a frame interval still keeps
   the cameras' rate (a Jetson's takes 14-20 ms a 1280 x 1024 frame, and keeps 60 fps for 2 cameras this way). A set
@@ -161,7 +169,8 @@ clock is learnt, every stamped frame number reads back after decoding, the sets 
 come back matched to its own sets and on its own clock, a unit whose connection is cut comes back with new streams,
 and two units with the same camera names are refused. The stream codecs on their own: one packet a frame, each
 decoded from its own packet, a keyframe at each start (on a Jetson, both `--gst-path`s, and a coarser quality
-giving a smaller stream on each). `tests/test_live_stall_ms.py`:
+giving a smaller stream on each, and the `--gst-awake` stream raising the encoder's clock while the cameras'
+streams stay the same bytes). `tests/test_live_stall_ms.py`:
 campy-live leaves out a unit held for 300 ms after `--stall-ms 50`, and with the default waits the whole 300 ms.
 
 For measurements, not tests: `tests/remote/unit_rows.py` counts a finished run again from its logs, over every frame,
