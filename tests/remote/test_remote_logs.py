@@ -14,14 +14,19 @@ LIMIT_S = 10
 
 
 class Disk:
-	"""A log's file on a disk that blocks every write and flush until gate is set."""
+	"""A log's file on a disk that blocks until gate is set: each flush, and each write of the events, whose file was
+	line-buffered (a CSV's write only fills a buffer)."""
 
 	def __init__(self, log):
-		self.f, self.gate = log.f, threading.Event()
+		self.f, self.gate, self.events = log.f, threading.Event(), isinstance(log, stats.Events)
 		log.f = self
+		# When a CSV was flushed once a second by whoever logged, this was the last time: its next line flushes, with
+		# no second to wait for. The writer thread doesn't read it
+		log.flushed = float("-inf")
 
 	def write(self, text):
-		self.gate.wait()
+		if self.events:
+			self.gate.wait()
 		return self.f.write(text)
 
 	def flush(self):
