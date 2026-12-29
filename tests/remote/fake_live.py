@@ -84,7 +84,8 @@ def Main():
 
 def Pair(readers, n, stop_file, wait_s=0.5):
 	"""Frame n of the first camera, and each other camera's frame within half a frame of its host time (waiting for
-	it up to wait_s); None if one has none."""
+	it up to wait_s, or until a later frame of that camera is there: they come in order, so its own was skipped); None
+	if one has none."""
 	f0 = readers[0].Read(n)
 	if f0 is None:
 		return None
@@ -95,17 +96,19 @@ def Pair(readers, n, stop_file, wait_s=0.5):
 		t_end = time.monotonic() + wait_s
 		while found is None and time.monotonic() < t_end and not os.path.exists(stop_file):
 			latest = r.Latest()
+			passed = False
 			for m in range(latest, max(0, latest - r.slots + 2), -1):
 				f = r.Read(m)
 				if f is None:
 					continue
+				passed = passed or f.hostTime > f0.hostTime + half
 				if abs(f.hostTime - f0.hostTime) <= half:
 					found = f
 					break
 				if f.hostTime < f0.hostTime - half:
 					break # older still: not written yet
 			if found is None:
-				if r.Ended():
+				if passed or r.Ended():
 					return None
 				time.sleep(0.001)
 		if found is None:

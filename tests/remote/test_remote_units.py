@@ -5,7 +5,7 @@ across units, each unit gets the rows back matched to its own sets and on its ow
 with a new stream, and camera names two units share are refused. And the stream codecs on their own: one packet a
 frame, each decoded as soon as it comes, a keyframe at each start."""
 
-import json, os, platform, subprocess, sys, threading, time
+import json, os, platform, subprocess, sys, threading, time, types
 
 import numpy as np
 import pytest
@@ -196,7 +196,6 @@ def test_two_replays_start_together(tmp_path, monkeypatch):
 		replay.Main(args[:4] + ["--wait-sec", "0.3", "--follow", where, "--feed", tag + "n"])
 
 
-@pytest.mark.alone # timed
 def test_gst_path_chooses_the_jetson_encode_path():
 	"""--gst-path: nv12 (the default) gives the encoder each gray frame as NV12, with no campy chain; campy gives
 	campy's own Jetson chain; anything else is refused."""
@@ -337,6 +336,7 @@ def test_the_awake_stream_raises_a_jetsons_encoder_clock():
 	assert not os.path.exists("/proc/{}".format(pid))
 
 
+@pytest.mark.alone # timed
 def test_sets_go_into_the_encoders_while_earlier_ones_encode():
 	"""Codec.Put / Ready / Take, as the rig side uses them: two cameras whose encoders take 40 ms a frame (a Jetson's
 	take ~20 ms a 1280 x 1024 frame), fed at 60 fps with up to 3 sets in them, give back all 30 sets, in order, in
@@ -476,7 +476,10 @@ def test_gst_quality_sets_the_quantizer(gst_path):
 
 def UnitFeed(units, frames, fps, events_file, ready_units):
 	"""Writes each unit's rings: frame k of every camera of every unit at one host time (as cameras triggered
-	together), each unit numbering its frames its own way (+1000 a unit). Starts once the GPU side has every unit."""
+	together), each unit numbering its frames its own way (+1000 a unit). Starts once the GPU side has every unit.
+	The host times are the trigger's, exactly 1 / fps apart, however late this loop writes a frame: stamped as they
+	were written, a frame 9 ms late was within half a frame of the next, and the stand-in campy-live, which pairs
+	frames that near, could take either."""
 	writers = []
 	for u, tag in enumerate(units):
 		writers.append([livefeed.RingWriter(livefeed.RingName(tag, c), SHAPE, np.uint8, frameRate=fps, camera=c,
@@ -489,11 +492,11 @@ def UnitFeed(units, frames, fps, events_file, ready_units):
 				break
 			time.sleep(0.02)
 		time.sleep(0.5) # their clocks: the first PONGs
-		t0 = time.monotonic()
+		t0 = clock.HostNs() # not time.monotonic(): on Windows it steps 15.6 ms, and a frame went before its own time
 		for k in range(1, frames + 1):
-			while time.monotonic() < t0 + k / fps:
+			t = t0 + round(k * 1e9 / fps)
+			while clock.HostNs() < t:
 				time.sleep(0.0005)
-			t = clock.HostNs()
 			for u, ws in enumerate(writers):
 				for c, w in enumerate(ws):
 					n = k + 1000 * u
@@ -538,6 +541,40 @@ def Watch(name, seen, t_max=40):
 	finally:
 		if res is not None:
 			res.Close() # (left to the garbage collector, its shared memory can't close: BufferError)
+
+
+def test_the_stand_in_doesnt_wait_for_a_skipped_frame(monkeypatch):
+	"""fake_live.py --pair host: the second camera's frame 2 was skipped and its frame 3 is there, so frame 2 won't
+	come: no pair, at once. A frame that can still come is waited for."""
+	monkeypatch.syspath_prepend(HERE)
+	import fake_live
+	tag = "k{}".format(os.getpid() % 10000)
+	writers = [livefeed.RingWriter(livefeed.RingName(tag, c), (4, 4, 1), np.uint8, frameRate=60, camera=c,
+		cameraName="cam{}".format(c)) for c in range(2)]
+	readers = []
+
+	def Write(c, n):
+		writers[c].Write(np.zeros((4, 4, 1), np.uint8), n, 10 ** 9 + round(n * 1e9 / 60), n / 60)
+	naps = []
+
+	def Nap(s): # instead of time.sleep: the frame waited for comes
+		naps.append(s)
+		assert len(naps) == 1
+		Write(1, 4)
+	monkeypatch.setattr(fake_live, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=Nap))
+	try:
+		for n in (1, 2, 3, 4):
+			Write(0, n)
+		for n in (1, 3):
+			Write(1, n)
+		readers = [livefeed.RingReader(livefeed.RingName(tag, c)) for c in range(2)]
+		assert fake_live.Pair(readers, 2, "no stop file") is None and not naps
+		assert [f.frameNumber for f in fake_live.Pair(readers, 4, "no stop file")] == [4, 4] and len(naps) == 1
+	finally:
+		for r in readers:
+			r.Close()
+		for w in writers:
+			w.Close()
 
 
 @pytest.mark.alone # times rows against a 1 s deadline, with 2 rig sides and their encoders: beside other tests' load,

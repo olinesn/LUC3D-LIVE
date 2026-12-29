@@ -1490,6 +1490,8 @@ def record(prefix, frames, rate, delay, shape=(256, 320)):
 			w.Close()
 
 
+@pytest.mark.alone # counts the views drawn in 2 s: beside 5 other test workers on GitHub's Ubuntu runner a view took 136 ms
+# (p50), and it drew 9 (2026-12-29)
 def test_the_view_of_campy_live_as_it_runs(tmp_path, monkeypatch):
 	# campy-live-view beside campy-live, without a window: it ends with the
 	# recording, has drawn campy-live's results on their frames, and saved
@@ -1584,10 +1586,9 @@ def test_a_trails_colour_is_luc3ds_shade_of_its_identitys():
 	assert liveview.TrailFrames(0.25, None) == 8 and liveview.TrailFrames(2, 300) == 500
 
 
-def test_the_cameras_tiles_have_luc3ds_node_trails():
-	# The mice walking along x: on each camera's tile, each node's path over the last quarter second (8 rows at
-	# 30 fps, and the one shown), in its identity's hue, darker (LUC3D's dark shade), under the skeletons
-	cams, truth, keypoints, scores, order = mice()
+def walking_viewer(cams, truth, keypoints, scores, order):
+	# A viewer of the mice walking along x, with the camera tiles' trails of the last quarter second (8 rows at
+	# 30 fps, and the one shown): (viewer, frames, rows, mm a row)
 	viewer, frames = three_cameras(cams, None)
 	viewer.cameraTrails.fps = 30.0
 	viewer.show2d = False # the reprojections' trails (the 2D stands still here)
@@ -1596,15 +1597,29 @@ def test_the_cameras_tiles_have_luc3ds_node_trails():
 	for row in rows:
 		viewer.cameraTrails.Add(row)
 	assert len(viewer.cameraTrails.rows) == 9
+	return viewer, frames, rows, step
+
+
+@pytest.mark.alone # times the drawing: beside 5 other test workers on GitHub's Ubuntu runner the median was 27 ms now and
+# then (2026-12-28 and 12-29); alone it was 2-4 ms in 45 runs
+def test_the_cameras_tiles_trails_are_drawn_in_under_20_ms():
+	# The median of 7 draws (one alone can be held up on a busy computer)
+	viewer, frames, rows, _ = walking_viewer(*mice())
+	for _ in range(7):
+		viewer.Compose(frames, rows[-1])
+	assert len(viewer.cameraTrailMs) == 7 and viewer.Summary(1.0)["camera_trails_ms"]["p50"] < 20, \
+		list(viewer.cameraTrailMs)
+
+
+def test_the_cameras_tiles_have_luc3ds_node_trails():
+	# The mice walking along x: on each camera's tile, each node's path over the last quarter second (8 rows at
+	# 30 fps, and the one shown), in its identity's hue, darker (LUC3D's dark shade), under the skeletons
+	cams, truth, keypoints, scores, order = mice()
+	viewer, frames, rows, step = walking_viewer(cams, truth, keypoints, scores, order)
 	viewer.trails = False
 	plain = viewer.Compose(frames, rows[-1]).astype(int)
 	viewer.trails = True
 	image = viewer.Compose(frames, rows[-1]).astype(int)
-	# The trails' drawing time: the median of 7 draws (one alone can be held up on a busy computer)
-	for _ in range(6):
-		viewer.Compose(frames, rows[-1])
-	assert len(viewer.cameraTrailMs) == 7 and viewer.Summary(1.0)["camera_trails_ms"]["p50"] < 20, \
-		list(viewer.cameraTrailMs)
 	for c in range(3):
 		tile, before = tile_of(viewer, image, c), tile_of(viewer, plain, c)
 		moved = np.abs(tile - before).sum(-1) > 0
